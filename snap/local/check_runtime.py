@@ -18,6 +18,18 @@ import sys
 from pathlib import Path
 
 MANIFEST = Path("usr/share/vocalinux/python-inputs.json")
+# Snapcraft build-info manifest (snapcore/action-build enables it by default).
+SNAPCRAFT_MANIFEST = Path("snap/manifest.yaml")
+# Stage packages are not pinned; these floors fail the artifact gate when the
+# archive hands us a release older than a Canonical security notice requires.
+STAGE_PACKAGE_FLOORS = {
+    # USN-9208-1 (alsa-lib: CVE-2026-90781, CVE-2026-96674), Ubuntu 24.04.
+    "libasound2t64": "1.2.11-1ubuntu0.5",
+    "libasound2-data": "1.2.11-1ubuntu0.5",
+}
+_STAGE_ENTRY = re.compile(
+    r"""^\s*-\s*['"]?([a-z0-9][a-z0-9+.-]*)(?::[a-z0-9-]+)?=([^\s'"]+)['"]?\s*$"""
+)
 
 
 def normalize(name: str) -> str:
@@ -72,6 +84,96 @@ def audit(root: Path, expected: dict[str, str]) -> Path:
     return site
 
 
+def _order(char: str) -> int:
+    """dpkg's per-character weight: ~ first, then end, then letters, then the rest."""
+    if char == "~":
+        return -1
+    if char.isalpha():
+        return ord(char)
+    return ord(char) + 256
+
+
+def _compare_part(left: str, right: str) -> int:
+    """Compare an upstream version or revision with dpkg's verrevcmp algorithm."""
+    i = j = 0
+    while i < len(left) or j < len(right):
+        difference = 0
+        while (i < len(left) and not left[i].isdigit()) or (
+            j < len(right) and not right[j].isdigit()
+        ):
+            a = _order(left[i]) if i < len(left) and not left[i].isdigit() else 0
+            b = _order(right[j]) if j < len(right) and not right[j].isdigit() else 0
+            if a != b:
+                return -1 if a < b else 1
+            i += 1
+            j += 1
+        while i < len(left) and left[i] == "0":
+            i += 1
+        while j < len(right) and right[j] == "0":
+            j += 1
+        while i < len(left) and left[i].isdigit() and j < len(right) and right[j].isdigit():
+            if not difference:
+                difference = ord(left[i]) - ord(right[j])
+            i += 1
+            j += 1
+        if i < len(left) and left[i].isdigit():
+            return 1
+        if j < len(right) and right[j].isdigit():
+            return -1
+        if difference:
+            return -1 if difference < 0 else 1
+    return 0
+
+
+def _split_version(version: str) -> tuple[int, str, str]:
+    """Split a Debian version into epoch, upstream version and revision."""
+    epoch, colon, rest = version.partition(":")
+    if not colon:
+        epoch, rest = "0", version
+    if not epoch.isdigit() or not rest:
+        raise ValueError(f"Invalid Debian version: {version!r}")
+    upstream, dash, revision = rest.rpartition("-")
+    if not dash:
+        upstream, revision = rest, ""
+    return int(epoch), upstream, revision
+
+
+def compare_debian_versions(left: str, right: str) -> int:
+    """Return -1, 0 or 1 like ``dpkg --compare-versions``, without dpkg."""
+    left_epoch, left_upstream, left_revision = _split_version(left)
+    right_epoch, right_upstream, right_revision = _split_version(right)
+    if left_epoch != right_epoch:
+        return -1 if left_epoch < right_epoch else 1
+    return _compare_part(left_upstream, right_upstream) or _compare_part(
+        left_revision, right_revision
+    )
+
+
+def audit_stage_packages(root: Path) -> None:
+    """Fail closed unless every floored stage package meets its security minimum.
+
+    Every ``- name=version`` entry in the build-info manifest counts, from both
+    the per-part ``stage-packages`` and ``primed-stage-packages`` lists; the
+    lowest recorded version of a package must still meet its floor.
+    """
+    manifest = root / SNAPCRAFT_MANIFEST
+    if not manifest.is_file():
+        raise RuntimeError(f"Missing Snapcraft build-info manifest: {manifest}")
+    recorded: dict[str, list[str]] = {}
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        match = _STAGE_ENTRY.match(line)
+        if match:
+            recorded.setdefault(match.group(1), []).append(match.group(2))
+    for name, floor in sorted(STAGE_PACKAGE_FLOORS.items()):
+        if name not in recorded:
+            raise RuntimeError(f"Stage package {name} is not recorded in {manifest}")
+        for version in recorded[name]:
+            if compare_debian_versions(version, floor) < 0:
+                raise RuntimeError(
+                    f"Stage package {name} {version} is older than the {floor} security floor"
+                )
+
+
 def record(root: Path, source: Path) -> None:
     """Retain the expected versions and original export digests in the payload."""
     for name, expected_version in locked_versions(
@@ -101,6 +203,7 @@ def smoke(root: Path) -> None:
     if manifest["python"] != list(sys.version_info[:2]):
         raise RuntimeError("The Snap is running with a different Python ABI")
     site = audit(root, manifest["packages"])
+    audit_stage_packages(root)
     sys.path.insert(0, str(site))
     for name in ("numpy", "requests", "psutil", "pyaudio", "cairo", "evdev", "vocalinux"):
         module = importlib.import_module(name)
@@ -126,7 +229,10 @@ def smoke(root: Path) -> None:
 
     if Path(gi.__file__).resolve().is_relative_to(site.resolve()):
         raise RuntimeError("The Snap bundled GI instead of using the GNOME platform")
-    print("PASS: locked Snap Python versions, native modules and GNOME GTK import")
+    print(
+        "PASS: locked Snap Python versions, stage-package security floors, "
+        "native modules and GNOME GTK import"
+    )
 
 
 def main() -> None:
