@@ -104,6 +104,86 @@ def test_runtime_audit_rejects_drift(tmp_path: Path, change: str) -> None:
         CHECK.audit(tmp_path, expected)
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        ("1.2.11-1ubuntu0.5", "1.2.11-1ubuntu0.5", 0),
+        ("1.2.11-1ubuntu0.4", "1.2.11-1ubuntu0.5", -1),
+        ("1.2.11-1ubuntu0.6", "1.2.11-1ubuntu0.5", 1),
+        ("1.2.11-1ubuntu0.10", "1.2.11-1ubuntu0.5", 1),
+        ("1.2.12-1", "1.2.11-1ubuntu0.5", 1),
+        ("1.2.11-1", "1.2.11-1ubuntu0.5", -1),
+        ("1.2.11~rc1-1", "1.2.11-1", -1),
+        ("1.0~", "1.0", -1),
+        ("1.0", "1.0a", -1),
+        ("1.0a", "1.0+", -1),
+        ("01.2", "1.2", 0),
+        ("1:0.1", "9.9", 1),
+        ("0:1.0-1", "1.0-1", 0),
+    ],
+)
+def test_debian_version_comparison_follows_dpkg(left: str, right: str, expected: int) -> None:
+    """Match dpkg ordering: epoch, numeric runs, tilde before end, letters before symbols."""
+    assert CHECK.compare_debian_versions(left, right) == expected
+    assert CHECK.compare_debian_versions(right, left) == -expected
+
+
+def snapcraft_manifest(root: Path, alsa: str = "1.2.11-1ubuntu0.5", omit: str = "") -> None:
+    """Write a build-info manifest shaped like snapcraft's, with both package lists."""
+    packages = [
+        f"{name}={alsa}" for name in ("libasound2t64", "libasound2-data") if name != omit
+    ] + ["libasound2-plugins=1.2.7.1-1ubuntu5"]
+    entries = "".join(f"    - {entry}\n" for entry in packages)
+    path = root / CHECK.SNAPCRAFT_MANIFEST
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "name: vocalinux\nparts:\n  vocalinux:\n    stage-packages:\n"
+        + entries
+        + "primed-stage-packages:\n"
+        + entries.replace("    - ", "- ")
+    )
+
+
+def test_stage_package_floor_accepts_fixed_alsa(tmp_path: Path) -> None:
+    """USN-9208-1's fixed alsa-lib, and anything newer, passes the gate."""
+    snapcraft_manifest(tmp_path)
+    CHECK.audit_stage_packages(tmp_path)
+    snapcraft_manifest(tmp_path, alsa="1.2.11-1ubuntu0.6")
+    CHECK.audit_stage_packages(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("alsa", "omit", "message"),
+    [
+        ("1.2.11-1ubuntu0.4", "", "older than the 1.2.11-1ubuntu0.5 security floor"),
+        ("1.2.11-1ubuntu0.5", "libasound2-data", "libasound2-data is not recorded"),
+        ("1.2.11-1ubuntu0.5", "libasound2t64", "libasound2t64 is not recorded"),
+    ],
+)
+def test_stage_package_floor_fails_closed(
+    tmp_path: Path, alsa: str, omit: str, message: str
+) -> None:
+    """Reject alsa-lib predating USN-9208-1 or a manifest missing a floored package."""
+    snapcraft_manifest(tmp_path, alsa=alsa, omit=omit)
+    with pytest.raises(RuntimeError, match=message):
+        CHECK.audit_stage_packages(tmp_path)
+
+
+def test_stage_package_floor_rejects_any_vulnerable_entry(tmp_path: Path) -> None:
+    """A vulnerable primed copy fails even when the part list records the fix."""
+    snapcraft_manifest(tmp_path)
+    path = tmp_path / CHECK.SNAPCRAFT_MANIFEST
+    path.write_text(path.read_text() + "- libasound2-data=1.2.11-1ubuntu0.4\n")
+    with pytest.raises(RuntimeError, match="libasound2-data 1.2.11-1ubuntu0.4"):
+        CHECK.audit_stage_packages(tmp_path)
+
+
+def test_stage_package_floor_requires_build_info_manifest(tmp_path: Path) -> None:
+    """Without snap/manifest.yaml nothing proves which alsa-lib was staged."""
+    with pytest.raises(RuntimeError, match="Missing Snapcraft build-info manifest"):
+        CHECK.audit_stage_packages(tmp_path)
+
+
 def test_record_audits_payload_and_preserves_export_digests(tmp_path: Path) -> None:
     """Record audited runtime pins and the exact input export digests."""
     source = tmp_path / "source"

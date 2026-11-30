@@ -59,6 +59,13 @@ command-chain environment to audit Python versions and import the native,
 GTK, recognition and text-injection modules. It leaves the installation in
 place for inspection; use a disposable host, not your normal Vocalinux install.
 
+The audit also reads the Snapcraft build-info manifest (`snap/manifest.yaml`)
+and enforces security floors for staged native packages. alsa-lib
+(`libasound2t64`, `libasound2-data`) must be at least `1.2.11-1ubuntu0.5`, the
+fix for [USN-9208-1](https://ubuntu.com/security/notices/USN-9208-1). The gate
+fails closed if the manifest is missing, a floored package is not recorded, or
+any recorded copy is older than its floor.
+
 `unified-pipeline.yml` builds and runs this gate on relevant Python/Snap PRs and
 main pushes, including recipe-only changes. `release.yml` runs it before the
 snap artifact can be attached or sent to the Store. Both use the same pinned
@@ -72,7 +79,9 @@ never publish. Historical-tag backfills retain the tagged recipe's behavior.
   GNOME SDK/platform, Snapcraft and base snaps follow their upstream channels.
   Their exact revisions and native package versions remain visible in the
   Snapcraft build records. They are not an immutable snapshot owned by our
-  Python lock.
+  Python lock. Staged native packages are not pinned either, but when
+  Canonical issues a USN against one, `snap/local/check_runtime.py` enforces
+  its fixed version as a security floor.
 - This is not a claim of byte-for-byte reproducible `.snap` archives. There is
   no independent Snap rebuild comparison, and native inputs can change.
 - The smoke imports real modules under confinement but does not download a
