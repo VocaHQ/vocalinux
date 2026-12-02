@@ -39,7 +39,7 @@ Vocalinux turns speech into typed text in whatever app has focus. It is a free, 
 
 No Voca account is required. Models download once. After that, speech-to-text stays on your machine.
 
-**Current release:** [v0.18.6](https://github.com/VocaHQ/vocalinux/releases/tag/v0.18.6). Patch: Ctrl no longer stays held after a paste on Sway and other wlroots compositors, Quit from the dock or taskbar closes Vocalinux on GNOME, the Wayland fallback overlay no longer opens as a large empty window, the .deb, .rpm and Flatpak ship gtk-layer-shell, and the Settings layout readout follows layout switches. Details: [docs/UPDATE.md](docs/UPDATE.md).
+**Current release:** [v0.19.0](https://github.com/VocaHQ/vocalinux/releases/tag/v0.19.0). Vocalinux now turns off the Microsoft telemetry that onnxruntime (used for Silero VAD) sends by default, the Flatpak ships the Parakeet engine, custom dictionary terms reach the Remote API engine, ALSA microphones show their PipeWire names, and capture teardown can no longer block dictation forever. Details: [docs/UPDATE.md](docs/UPDATE.md).
 
 ## Features
 
@@ -156,7 +156,7 @@ bash /tmp/vl.sh --auto --engine=vosk                # VOSK only
 bash /tmp/vl.sh --auto --engine=parakeet            # Parakeet (CPU)
 ```
 
-For a specific release tag, see [GitHub Releases](https://github.com/VocaHQ/vocalinux/releases) or `./install.sh --tag=v0.18.6`.
+For a specific release tag, see [GitHub Releases](https://github.com/VocaHQ/vocalinux/releases) or `./install.sh --tag=v0.19.0`.
 
 ### Arch Linux (AUR)
 

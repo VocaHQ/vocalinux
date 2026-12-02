@@ -45,7 +45,7 @@ const homeJsonLd = [
     },
     description:
       "Offline voice dictation and speech-to-text for Linux with whisper.cpp, Faster Whisper, Whisper, VOSK, and Parakeet.",
-    softwareVersion: "0.18.6",
+    softwareVersion: "0.19.0",
     author: AUTHOR_PERSON,
     creator: AUTHOR_PERSON,
     publisher: VOCAHQ_ORGANIZATION,

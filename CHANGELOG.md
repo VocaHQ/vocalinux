@@ -12,6 +12,12 @@ Release history for Vocalinux.
 
 ## Current stable
 
+**[v0.19.0](https://github.com/VocaHQ/vocalinux/releases/tag/v0.19.0)** (2026-12-03)
+
+Minor on the stable line: Vocalinux now turns off the Microsoft telemetry that the onnxruntime library behind Silero VAD sends by default, the Flatpak ships the Parakeet engine, custom dictionary terms reach the Remote API engine, ALSA microphones show their PipeWire names, starting Vocalinux from a terminal turns on debug logging, and the post-processing timeout, maximum segment length and Remote API timeout are configurable. Fixes cover a capture teardown that could block dictation forever, an empty window on KDE Plasma without gtk-layer-shell, French (Canada) layouts detected as Catalan, non-ASCII text mangled on XWayland while the clipboard held an image, and shortcuts with shifted, non-US punctuation and numpad keys. The missing-tray warning no longer appears when an XEmbed tray shows the icon, and Remote API failures name the real cause, such as a timeout.
+
+See [docs/UPDATE.md](docs/UPDATE.md#whats-new-in-v0190) for the highlight table, or the [GitHub Release](https://github.com/VocaHQ/vocalinux/releases/tag/v0.19.0).
+
 **[v0.18.6](https://github.com/VocaHQ/vocalinux/releases/tag/v0.18.6)** (2026-11-08)
 
 Patch on the stable line: the wtype paste chord used alongside ydotool releases Ctrl and Shift, so Ctrl no longer stays held after a paste on Sway and other wlroots compositors, Quit from the dock or taskbar right-click menu closes Vocalinux on GNOME Wayland, the Wayland fallback overlay is detected correctly and no longer opens as a large empty window, the .deb, .rpm and Flatpak ship gtk-layer-shell so the overlay stays out of the taskbar on KDE and wlroots, the Settings readout and language picker follow keyboard layout switches while Settings is open, the microphone tooltip shows the full device name, and Parakeet gains optional Underdog Bark 3.0 models.

@@ -80,7 +80,7 @@ const packages = [
     parakeet: false,
     note: "Ships whisper.cpp only",
   },
-  { name: "Flatpak", parakeet: false, note: "Ships whisper.cpp only" },
+  { name: "Flatpak", parakeet: true, note: "Bundled since v0.19.0 (x86_64 and aarch64)" },
   { name: "Snap", parakeet: false, note: "Ships whisper.cpp only" },
   {
     name: ".deb / .rpm",

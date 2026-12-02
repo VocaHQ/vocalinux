@@ -67,7 +67,7 @@ const faqs = [
   {
     question: "Can I use Parakeet or Faster Whisper in the Flatpak?",
     answer:
-      "No. The Flatpak ships whisper.cpp only. Faster Whisper, Parakeet, OpenAI Whisper and VOSK are available through the install script or a source install.",
+      "Parakeet, yes: since v0.19.0 the Flatpak ships whisper.cpp and Parakeet. Faster Whisper, OpenAI Whisper and VOSK are not in the Flatpak; use the install script or a source install for those.",
   },
   {
     question: "My push-to-talk key does nothing on Wayland. Why?",
@@ -186,11 +186,11 @@ export default function FlatpakPage() {
           an immutable or non-standard layout, or if you want updates handled by
           the same tool as your other desktop apps. It runs on x86_64 and
           aarch64, and it ships the default whisper.cpp engine with Vulkan GPU
-          support.
+          support, plus the Parakeet engine since v0.19.0.
         </p>
         <p className="text-muted-foreground">
           Pick the <Link href="/install/">install script</Link> instead if you
-          want Faster Whisper, Parakeet, OpenAI Whisper or VOSK, or the local
+          want Faster Whisper, OpenAI Whisper or VOSK, or the local
           VocaGateway launcher. Those are not in the Flatpak.
         </p>
       </section>
@@ -315,8 +315,15 @@ flatpak update`}</Commands>
                 </td>
               </tr>
               <tr className="border-b border-border">
+                <td className="py-3 pr-4 font-medium">Parakeet engine</td>
+                <td className="py-3 pr-4">Yes</td>
+                <td className="py-3 text-muted-foreground">
+                  Since v0.19.0, on x86_64 and aarch64
+                </td>
+              </tr>
+              <tr className="border-b border-border">
                 <td className="py-3 pr-4 font-medium">
-                  Faster Whisper, Parakeet, OpenAI Whisper, VOSK
+                  Faster Whisper, OpenAI Whisper, VOSK
                 </td>
                 <td className="py-3 pr-4">No</td>
                 <td className="py-3 text-muted-foreground">
