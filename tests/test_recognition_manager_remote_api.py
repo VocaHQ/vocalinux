@@ -6,9 +6,38 @@ These tests cover the remote API engine added in PR #335.
 
 import sys
 import unittest
+from collections.abc import Iterator, Sequence
+from types import ModuleType
+from typing import Any
 from unittest.mock import ANY, MagicMock, Mock
 
 import pytest
+
+
+def _load_real_requests() -> ModuleType:
+    """Import the genuine ``requests`` package, whatever ``sys.modules`` holds.
+
+    Other test modules install a ``MagicMock`` as ``requests`` at collection
+    time, so a plain import here can return a mock. Import afresh with the
+    cached entries set aside, then put them back untouched.
+    """
+    import importlib
+
+    def is_requests(name: str) -> bool:
+        return name == "requests" or name.startswith("requests.")
+
+    saved = {name: module for name, module in sys.modules.items() if is_requests(name)}
+    for name in saved:
+        del sys.modules[name]
+    try:
+        return importlib.import_module("requests")
+    finally:
+        for name in [name for name in sys.modules if is_requests(name)]:
+            del sys.modules[name]
+        sys.modules.update(saved)
+
+
+real_requests = _load_real_requests()
 
 
 # autouse fixture: inject mock modules before each test, restore sys.modules after test,
@@ -35,10 +64,11 @@ def _mock_heavy_deps(monkeypatch):
     monkeypatch.setitem(sys.modules, "pywhispercpp", mock_pywhispercpp)
     monkeypatch.setitem(sys.modules, "pywhispercpp.model", mock_pywhispercpp.model)
 
-    # requests needs to keep real exception classes for except statements to work properly
+    # requests keeps its real exception hierarchy so the failure classification
+    # (ConnectTimeout is both a ConnectionError and a Timeout, JSONDecodeError
+    # is a ValueError) behaves exactly as it does against a real server.
     mock_requests = MagicMock()
-    mock_requests.exceptions.ConnectionError = ConnectionError
-    mock_requests.exceptions.RequestException = Exception
+    mock_requests.exceptions = real_requests.exceptions
     monkeypatch.setitem(sys.modules, "requests", mock_requests)
 
     yield
@@ -114,6 +144,17 @@ def _setup_requests_post_status(status_code, raise_for_status_error=None):
         mock_response.raise_for_status.side_effect = raise_for_status_error
     mock_session.post.return_value = mock_response
     return mock_session.post
+
+
+def _http_error(status_code: int, reason: str, body: str = "") -> Exception:
+    """Build the HTTPError a real ``Response.raise_for_status()`` raises."""
+    response = Mock()
+    response.status_code = status_code
+    response.reason = reason
+    response.text = body
+    return real_requests.exceptions.HTTPError(
+        f"{status_code} Client Error: {reason}", response=response
+    )
 
 
 class TestRemoteAPIEngine(unittest.TestCase):
@@ -432,7 +473,7 @@ class TestOpenAIAPIFormat(unittest.TestCase):
 
     def test_try_openai_api_with_404(self):
         """Test OpenAI API format returns None for 404."""
-        _setup_requests_post_status(404)
+        _setup_requests_post_status(404, _http_error(404, "Not Found"))
 
         result = self.manager._try_openai_api(b"wav", "en", {}, self.manager._http_session)
 
@@ -733,7 +774,9 @@ class TestRemoteAPIDictionaryBias(unittest.TestCase):
     def test_not_found_with_terms_is_not_retried(self):
         """HTTP 404 is not treated as a rejected-bias error."""
         mock_session = _get_mock_session()
-        mock_session.post.return_value = Mock(status_code=404)
+        not_found = Mock(status_code=404)
+        not_found.raise_for_status.side_effect = _http_error(404, "Not Found")
+        mock_session.post.return_value = not_found
 
         result = self.manager._try_openai_api(b"wav", "en", {}, self.manager._http_session)
 
@@ -844,7 +887,7 @@ class TestWhisperCppServerAPIFormat(unittest.TestCase):
 
     def test_try_whispercpp_server_api_404(self):
         """Test whisper.cpp server returns None for 404."""
-        _setup_requests_post_status(404)
+        _setup_requests_post_status(404, _http_error(404, "Not Found"))
 
         result = self.manager._try_whispercpp_server_api(
             b"wav", "es", {}, self.manager._http_session
@@ -1223,3 +1266,195 @@ class TestRemoteApiTimeout(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRemoteApiFailureReporting(unittest.TestCase):
+    """A failed remote request is logged with its actual cause and types nothing.
+
+    Before this, every failure except a plain connection error was logged at
+    debug level and the caller reported "Cannot connect to server", including
+    a read timeout against a server that was up but slow.
+    """
+
+    LOGGER = "vocalinux.speech_recognition.recognition_manager"
+    HELPERS = (
+        ("/v1/audio/transcriptions", "_try_openai_api"),
+        ("/inference", "_try_whispercpp_server_api"),
+    )
+
+    def _make_manager(self, endpoint: str = "/v1/audio/transcriptions") -> Any:
+        SpeechRecognitionManager = _import_manager()
+        _setup_requests_get_ok()
+        return SpeechRecognitionManager(
+            engine="remote_api",
+            remote_api_url="http://localhost:9090",
+            remote_api_endpoint=endpoint,
+            remote_api_timeout_seconds=3,
+        )
+
+    def _call_each_helper(self) -> Iterator[tuple[str, Any, list[str]]]:
+        """Yield (helper name, result, ERROR messages) for both API formats."""
+        for endpoint, helper in self.HELPERS:
+            manager = self._make_manager(endpoint)
+            with self.assertLogs(self.LOGGER, level="DEBUG") as logs:
+                result = getattr(manager, helper)(b"wav", "en", {}, manager._http_session)
+            errors = [r.getMessage() for r in logs.records if r.levelname == "ERROR"]
+            yield helper, result, errors
+
+    def _assert_single_error(self, expected: Sequence[str], unexpected: Sequence[str] = ()) -> None:
+        for helper, result, errors in self._call_each_helper():
+            with self.subTest(helper=helper):
+                self.assertIsNone(result)
+                self.assertEqual(len(errors), 1, errors)
+                for text in expected:
+                    self.assertIn(text, errors[0])
+                for text in unexpected:
+                    self.assertNotIn(text, errors[0])
+
+    def test_read_timeout_names_the_timeout_and_the_setting(self) -> None:
+        """A slow server is reported as a timeout, not as unreachable."""
+        _setup_requests_post_error(real_requests.exceptions.ReadTimeout("read timed out"))
+
+        self._assert_single_error(
+            expected=(
+                "did not respond within 3 s",
+                "speech_recognition.remote_api_timeout_seconds",
+                "http://localhost:9090",
+            ),
+            unexpected=("Cannot connect",),
+        )
+
+    def test_connect_timeout_is_reported_as_a_connection_failure(self) -> None:
+        """ConnectTimeout is a Timeout too, but the server was never reached."""
+        _setup_requests_post_error(real_requests.exceptions.ConnectTimeout("connect timed out"))
+
+        self._assert_single_error(
+            expected=("Cannot connect to remote server", "no connection within 3 s"),
+            unexpected=("did not respond",),
+        )
+
+    def test_connection_error_is_reported_as_a_connection_failure(self) -> None:
+        """A refused connection keeps the existing 'Cannot connect' message."""
+        _setup_requests_post_error(
+            real_requests.exceptions.ConnectionError("[Errno 111] Connection refused")
+        )
+
+        self._assert_single_error(
+            expected=("Cannot connect to remote server", "Connection refused"),
+            unexpected=("did not respond",),
+        )
+
+    def test_http_error_status_includes_the_code(self) -> None:
+        """An HTTP error status is logged with its code and reason."""
+        _setup_requests_post_status(503, _http_error(503, "Service Unavailable"))
+
+        self._assert_single_error(
+            expected=("HTTP 503 Service Unavailable",),
+            unexpected=("Cannot connect", "did not respond"),
+        )
+
+    def test_http_auth_error_points_at_the_api_key(self) -> None:
+        """401 and 403 hint at the API key."""
+        for status, reason in ((401, "Unauthorized"), (403, "Forbidden")):
+            with self.subTest(status=status):
+                _setup_requests_post_status(status, _http_error(status, reason))
+                self._assert_single_error(expected=(f"HTTP {status} {reason}", "API key"))
+
+    def test_http_404_points_at_the_endpoint(self) -> None:
+        """404 is an HTTP error with the code, not a silent format probe."""
+        _setup_requests_post_status(404, _http_error(404, "Not Found"))
+
+        self._assert_single_error(expected=("HTTP 404 Not Found", "endpoint"))
+
+    def test_http_error_body_is_logged_at_debug_only(self) -> None:
+        """The server's error body helps debugging but stays out of the ERROR line."""
+        _setup_requests_post_status(
+            500, _http_error(500, "Internal Server Error", body='{"error": "model crashed"}')
+        )
+        manager = self._make_manager()
+
+        with self.assertLogs(self.LOGGER, level="DEBUG") as logs:
+            manager._try_openai_api(b"wav", "en", {}, manager._http_session)
+
+        debug = [r.getMessage() for r in logs.records if r.levelname == "DEBUG"]
+        errors = [r.getMessage() for r in logs.records if r.levelname == "ERROR"]
+        self.assertTrue(any("model crashed" in message for message in debug), debug)
+        self.assertNotIn("model crashed", errors[0])
+
+    def test_non_json_response_is_an_unexpected_format(self) -> None:
+        """A 200 that is not JSON (e.g. an HTML page) is reported as a format problem."""
+        mock_post = _setup_requests_post_ok(None)
+        mock_post.return_value.json.side_effect = real_requests.exceptions.JSONDecodeError(
+            "Expecting value", "<html>", 0
+        )
+
+        self._assert_single_error(
+            expected=("unexpected response format",),
+            unexpected=("Cannot connect", "did not respond"),
+        )
+
+    def test_whispercpp_non_object_response_is_an_unexpected_format(self) -> None:
+        """whisper.cpp /inference must answer with a JSON object."""
+        _setup_requests_post_ok(["not", "an", "object"])
+        manager = self._make_manager("/inference")
+
+        with self.assertLogs(self.LOGGER, level="ERROR") as logs:
+            result = manager._try_whispercpp_server_api(b"wav", "en", {}, manager._http_session)
+
+        self.assertIsNone(result)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("unexpected response format", logs.records[0].getMessage())
+        self.assertIn("list", logs.records[0].getMessage())
+
+    def test_http_error_without_reason_still_names_the_code(self) -> None:
+        """Servers that send no reason phrase are still reported by status code."""
+        _setup_requests_post_status(418, _http_error(418, ""))
+
+        self._assert_single_error(expected=("returned HTTP 418.",))
+
+    def test_other_request_failure_is_reported_with_its_cause(self) -> None:
+        """A requests failure that is neither timeout, HTTP nor connection is still an ERROR."""
+        _setup_requests_post_error(
+            real_requests.exceptions.TooManyRedirects("Exceeded 30 redirects.")
+        )
+
+        self._assert_single_error(
+            expected=("Remote API request to", "Exceeded 30 redirects."),
+            unexpected=("Cannot connect", "did not respond"),
+        )
+
+    def test_unexpected_exception_is_logged_with_traceback(self) -> None:
+        """A bug-shaped failure is still an ERROR, with the traceback attached."""
+        _setup_requests_post_error(RuntimeError("boom"))
+
+        for helper, result, errors in self._call_each_helper():
+            with self.subTest(helper=helper):
+                self.assertIsNone(result)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("boom", errors[0])
+
+        manager = self._make_manager()
+        with self.assertLogs(self.LOGGER, level="ERROR") as logs:
+            manager._try_openai_api(b"wav", "en", {}, manager._http_session)
+        self.assertIsNotNone(logs.records[0].exc_info)
+
+    def test_transcription_timeout_logs_one_accurate_error_and_types_nothing(self) -> None:
+        """End to end: the v0.19.0 repro (3 s timeout, slow server) no longer blames the network."""
+        _setup_requests_post_error(real_requests.exceptions.ReadTimeout("read timed out"))
+
+        for endpoint, _helper in self.HELPERS:
+            with self.subTest(endpoint=endpoint):
+                manager = self._make_manager(endpoint)
+                with self.assertLogs(self.LOGGER, level="DEBUG") as logs:
+                    text = manager._transcribe_with_remote_api(
+                        [b"\x00\x00" * 1600], manager._http_session
+                    )
+
+                self.assertEqual(text, "")
+                errors = [r.getMessage() for r in logs.records if r.levelname == "ERROR"]
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("did not respond within 3 s", errors[0])
+                self.assertFalse(
+                    any("Cannot connect" in r.getMessage() for r in logs.records),
+                    [r.getMessage() for r in logs.records],
+                )

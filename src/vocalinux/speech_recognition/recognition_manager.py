@@ -128,6 +128,10 @@ REMOTE_API_BIAS_MODES = ("auto", "context_bias", "prompt", "off")
 REMOTE_API_BIAS_REJECTED_STATUSES = frozenset({400, 413, 422})
 
 
+class RemoteApiResponseError(ValueError):
+    """A remote API answered successfully but not in a transcription format."""
+
+
 class _CaptureSession:
     """Cancellation and handoff state that must never be reused by a later recording."""
 
@@ -2580,11 +2584,11 @@ class SpeechRecognitionManager:
             else:
                 text = self._try_openai_api(wav_bytes, lang, headers, session)
 
-            # If both formats fail
+            # The request failed. The helper has already logged why (timeout,
+            # HTTP status, connection failure or unexpected response), so do
+            # not guess at a cause here; just make sure nothing is typed.
             if text is None:
-                logger.error(
-                    "Remote API transcription failed: Cannot connect to server or API format not supported"
-                )
+                logger.debug("Remote API transcription produced no result; nothing typed")
                 return ""
 
             transcribe_duration = time.time() - transcribe_start
@@ -2724,20 +2728,13 @@ class SpeechRecognitionManager:
                     timeout=self.remote_api_timeout_seconds,
                 )
 
-            if response.status_code == 404:
-                logger.debug("OpenAI API endpoint does not exist, try other formats")
-                return None
-
             response.raise_for_status()
             result = response.json()
 
             return self._extract_remote_transcription_text(result)
 
-        except requests.exceptions.ConnectionError as e:
-            logger.error(f"Cannot connect to remote server {url}: {e}")
-            return None
-        except Exception as e:
-            logger.debug(f"OpenAI API format attempt failed: {e}")
+        except Exception as error:
+            self._log_remote_api_failure(error, url, requests)
             return None
 
     def _extract_remote_transcription_text(self, payload: object) -> str:
@@ -2811,22 +2808,80 @@ class SpeechRecognitionManager:
                 timeout=self.remote_api_timeout_seconds,
             )
 
-            if response.status_code == 404:
-                logger.debug("whisper.cpp server endpoint does not exist")
-                return None
-
             response.raise_for_status()
             result = response.json()
 
             # whisper.cpp server format returns {"text": "..."}
+            if not isinstance(result, dict):
+                raise RemoteApiResponseError(f"expected a JSON object, got {type(result).__name__}")
             return cast(str, result.get("text", ""))
 
-        except requests.exceptions.ConnectionError as e:
-            logger.error(f"Cannot connect to remote server {url}: {e}")
+        except Exception as error:
+            self._log_remote_api_failure(error, url, requests)
             return None
-        except Exception as e:
-            logger.debug(f"whisper.cpp server API format attempt failed: {e}")
-            return None
+
+    def _log_remote_api_failure(self, error: BaseException, url: str, requests: Any) -> None:
+        """Log why a remote API transcription request failed, at ERROR level.
+
+        Distinguishes the causes a user can act on: the server took longer
+        than ``remote_api_timeout_seconds``, answered with an HTTP error
+        status, could not be reached, or answered with something that is not
+        a transcription. ``requests`` is the module the caller imported, so
+        the exception classes match the ones it raised.
+
+        Args:
+            error: The exception raised while sending or decoding the request
+            url: The full endpoint URL the request was sent to
+            requests: The ``requests`` module
+        """
+        exceptions = requests.exceptions
+        timeout = f"{self.remote_api_timeout_seconds:g}"
+
+        # ConnectTimeout is both a ConnectionError and a Timeout: report it as
+        # the server being unreachable, not as a slow transcription.
+        if isinstance(error, exceptions.ConnectTimeout):
+            logger.error(
+                "Cannot connect to remote server %s: no connection within %s s. "
+                "Check the Remote API URL and that the server is running.",
+                url,
+                timeout,
+            )
+        elif isinstance(error, exceptions.Timeout):
+            logger.error(
+                "Remote API at %s did not respond within %s s. If the server needs "
+                "longer, raise speech_recognition.remote_api_timeout_seconds in "
+                "~/.config/vocalinux/config.json (1-600 s).",
+                url,
+                timeout,
+            )
+        elif isinstance(error, exceptions.HTTPError):
+            response = getattr(error, "response", None)
+            status = getattr(response, "status_code", None)
+            reason = getattr(response, "reason", None)
+            status_text = f"HTTP {status} {reason}" if reason else f"HTTP {status}"
+            hint = ""
+            if status in (401, 403):
+                hint = " Check the Remote API key."
+            elif status == 404:
+                hint = " Check the Remote API URL and endpoint."
+            logger.error("Remote API at %s returned %s.%s", url, status_text, hint)
+            body = getattr(response, "text", None)
+            if isinstance(body, str) and body.strip():
+                logger.debug("Remote API error response body: %.500s", body.strip())
+        elif isinstance(error, exceptions.ConnectionError):
+            logger.error("Cannot connect to remote server %s: %s", url, error)
+        elif isinstance(error, ValueError):
+            # Includes requests' JSONDecodeError and RemoteApiResponseError.
+            logger.error(
+                "Remote API at %s returned an unexpected response format (%s). "
+                "Check that the endpoint is a speech-to-text API.",
+                url,
+                error,
+            )
+        elif isinstance(error, exceptions.RequestException):
+            logger.error("Remote API request to %s failed: %s", url, error)
+        else:
+            logger.error("Unexpected error calling remote API at %s: %s", url, error, exc_info=True)
 
     # (connect timeout, read timeout) for model HTTP downloads. HF often hangs
     # without a timeout when the CDN is degraded (e.g. 504 / empty body).
