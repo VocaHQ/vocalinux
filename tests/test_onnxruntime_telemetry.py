@@ -41,7 +41,8 @@ _CI_VARIABLES = (
 )
 
 
-def _child_env(tmp_path: Path) -> dict:
+def _child_env(tmp_path: Path) -> dict[str, str]:
+    """Return an environment for a child interpreter that ORT would report from."""
     env = {k: v for k, v in os.environ.items() if k not in _CI_VARIABLES}
     # An inherited "0" must not re-enable telemetry.
     env["ORT_DISABLE_TELEMETRY"] = "0"
@@ -57,7 +58,8 @@ def _child_env(tmp_path: Path) -> dict:
     return env
 
 
-def test_importing_vocalinux_disables_onnxruntime_telemetry(tmp_path):
+def test_importing_vocalinux_disables_onnxruntime_telemetry(tmp_path: Path) -> None:
+    """Importing vocalinux forces ORT_DISABLE_TELEMETRY=1, overriding an inherited 0."""
     result = subprocess.run(
         [
             sys.executable,
@@ -76,9 +78,12 @@ def test_importing_vocalinux_disables_onnxruntime_telemetry(tmp_path):
 @pytest.mark.skipif(
     importlib.util.find_spec("onnxruntime") is None, reason="onnxruntime not installed"
 )
-def test_onnxruntime_writes_no_device_id_under_vocalinux(tmp_path):
-    # Telemetry-enabled builds write the device ID synchronously during import,
-    # so its absence right after import shows the 1DS provider never started.
+def test_onnxruntime_writes_no_device_id_under_vocalinux(tmp_path: Path) -> None:
+    """Loading onnxruntime through vocalinux never starts the 1DS provider.
+
+    Telemetry-enabled builds write the device ID synchronously during import,
+    so its absence right after import shows the provider never started.
+    """
     result = subprocess.run(
         [
             sys.executable,
