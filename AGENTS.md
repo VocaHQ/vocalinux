@@ -175,6 +175,7 @@ src/vocalinux/
 │   ├── tray_indicator.py, settings_dialog.py, settings_about.py
 │   ├── settings_engines.py, first_run_dialog.py, dictation_overlay.py
 │   ├── dictation_pad.py
+│   ├── tray_host.py            # SNI watcher / XEmbed tray detection for the missing-tray warning
 │   ├── transcript_dialog.py    # speaker-tagged transcript viewer/export
 │   ├── config_manager.py, action_handler.py, audio_feedback.py
 │   ├── autostart_manager.py, keyboard_shortcuts.py, notifications.py

@@ -444,17 +444,6 @@ def main():
 
     apply_os_color_scheme()
 
-    if not check_appindicator_support():
-        logger.warning("No StatusNotifierWatcher found on D-Bus session bus.")
-        logger.warning("The system tray icon may not appear.")
-        logger.warning("")
-        logger.warning("If you are using GNOME Shell, install the AppIndicator extension:")
-        logger.warning("  Debian:  sudo apt install gnome-shell-extension-appindicator")
-        logger.warning("  Fedora:  sudo dnf install gnome-shell-extension-appindicator")
-        logger.warning("  Arch:    sudo pacman -S gnome-shell-extension-appindicator")
-        logger.warning("")
-        logger.warning("After installing, log out and back in (or restart GNOME Shell).")
-
     # Now it's safe to import GTK-dependent modules
     import os
 
@@ -478,6 +467,19 @@ def main():
         sanitize_max_items,
     )
     from .utils.paths import data_dir
+
+    # After the tray import: whether an XEmbed tray is enough depends on the
+    # AppIndicator backend it picked (the GLib one has no XEmbed fallback).
+    if tray_indicator.tray_host_missing(check_appindicator_support()):
+        logger.warning("No StatusNotifierWatcher found on D-Bus session bus.")
+        logger.warning("The system tray icon may not appear.")
+        logger.warning("")
+        logger.warning("If you are using GNOME Shell, install the AppIndicator extension:")
+        logger.warning("  Debian:  sudo apt install gnome-shell-extension-appindicator")
+        logger.warning("  Fedora:  sudo dnf install gnome-shell-extension-appindicator")
+        logger.warning("  Arch:    sudo pacman -S gnome-shell-extension-appindicator")
+        logger.warning("")
+        logger.warning("After installing, log out and back in (or restart GNOME Shell).")
 
     # Initialize logging manager early
     initialize_logging()
