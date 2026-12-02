@@ -950,7 +950,7 @@ class TestTrayIndicator(unittest.TestCase):
                 self.assertEqual(result, False)
                 mock_dialog.assert_called_once()
 
-    def test_init_indicator_missing_watcher_with_xembed_tray_skips_warning(self):
+    def test_init_indicator_missing_watcher_with_xembed_tray_skips_warning(self) -> None:
         from vocalinux.ui import tray_indicator as tray_module
 
         with (
@@ -975,7 +975,7 @@ class TestTrayIndicator(unittest.TestCase):
             "No StatusNotifierWatcher on D-Bus session bus; using the XEmbed system tray instead."
         )
 
-    def test_tray_host_missing_xembed_tray_counts_for_gtk3_backend_on_x11(self):
+    def test_tray_host_missing_xembed_tray_counts_for_gtk3_backend_on_x11(self) -> None:
         from vocalinux.ui import tray_indicator as tray_module
 
         with (
@@ -986,7 +986,7 @@ class TestTrayIndicator(unittest.TestCase):
             self.assertFalse(tray_module.tray_host_missing(False))
             self.assertFalse(tray_module.tray_host_missing(True))
 
-    def test_tray_host_missing_xembed_tray_ignored_for_glib_backend(self):
+    def test_tray_host_missing_xembed_tray_ignored_for_glib_backend(self) -> None:
         from vocalinux.ui import tray_indicator as tray_module
 
         with (
@@ -997,7 +997,7 @@ class TestTrayIndicator(unittest.TestCase):
             self.assertTrue(tray_module.tray_host_missing(False))
         probe.assert_not_called()
 
-    def test_tray_host_missing_xembed_tray_ignored_on_wayland(self):
+    def test_tray_host_missing_xembed_tray_ignored_on_wayland(self) -> None:
         from vocalinux.ui import tray_indicator as tray_module
 
         with (
@@ -1008,7 +1008,7 @@ class TestTrayIndicator(unittest.TestCase):
             self.assertTrue(tray_module.tray_host_missing(False))
         probe.assert_not_called()
 
-    def test_tray_host_missing_without_any_host(self):
+    def test_tray_host_missing_without_any_host(self) -> None:
         from vocalinux.ui import tray_indicator as tray_module
 
         with (

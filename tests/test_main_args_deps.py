@@ -10,6 +10,7 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from typing import Tuple
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -498,14 +499,14 @@ class TestMainFunction(unittest.TestCase):
     @patch("vocalinux.main.atexit")
     def _run_main_without_watcher(
         self,
-        tray_missing,
-        mock_atexit,
-        mock_parse_args,
-        mock_check_appindicator,
-        mock_check_display,
-        mock_check_deps,
-        mock_logging,
-    ):
+        tray_missing: bool,
+        mock_atexit: MagicMock,
+        mock_parse_args: MagicMock,
+        mock_check_appindicator: MagicMock,
+        mock_check_display: MagicMock,
+        mock_check_deps: MagicMock,
+        mock_logging: MagicMock,
+    ) -> Tuple[MagicMock, MagicMock]:
         """Run main() with no SNI watcher; return (logger mock, tray module mock)."""
         import vocalinux.ui
         from vocalinux.main import main
@@ -565,14 +566,14 @@ class TestMainFunction(unittest.TestCase):
         mock_speech_manager_ctor.assert_called_once()
         return mock_logger, mock_tray
 
-    def test_main_logs_warning_when_appindicator_support_missing(self):
+    def test_main_logs_warning_when_appindicator_support_missing(self) -> None:
         mock_logger, mock_tray = self._run_main_without_watcher(True)
 
         mock_tray.tray_host_missing.assert_called_once_with(False)
         mock_logger.warning.assert_any_call("No StatusNotifierWatcher found on D-Bus session bus.")
         mock_logger.warning.assert_any_call("The system tray icon may not appear.")
 
-    def test_main_skips_warning_when_xembed_tray_hosts_icon(self):
+    def test_main_skips_warning_when_xembed_tray_hosts_icon(self) -> None:
         mock_logger, mock_tray = self._run_main_without_watcher(False)
 
         mock_tray.tray_host_missing.assert_called_once_with(False)
