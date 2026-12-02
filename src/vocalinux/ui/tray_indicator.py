@@ -87,9 +87,27 @@ from .settings_dialog import (
     recommended_model_for_engine,
 )
 from .transcription_history import DEFAULT_MAX_ITEMS, TranscriptionHistory
+from .tray_host import has_xembed_tray, is_wayland_session
+from .tray_host import tray_host_missing as _tray_host_missing
 from .tray_menu_model import GMenuIndicator
 
 logger = logging.getLogger(__name__)
+
+
+def tray_host_missing(sni_watcher_present: bool) -> bool:
+    """Return True when no StatusNotifierWatcher or usable XEmbed tray exists.
+
+    The GTK 3 AppIndicator backends fall back to an XEmbed tray icon on X11,
+    so an XEmbed tray manager is enough there. The GMenu (glib) backend has no
+    fallback, and on Wayland only the watcher counts.
+    """
+    return _tray_host_missing(
+        sni_watcher_present,
+        xembed_fallback=not INDICATOR_USES_GMENU,
+        wayland=is_wayland_session(),
+        xembed_tray_present=has_xembed_tray,
+    )
+
 
 # Flatpak StatusNotifier host resolves exported <app-id>-* icons, not /app paths.
 FLATPAK_ID = os.environ.get("FLATPAK_ID")
@@ -608,13 +626,19 @@ class TrayIndicator:
             GLib.idle_add(self._show_appindicator_error_dialog, str(e))
             return False
 
-        if not self._check_status_notifier_watcher():
+        sni_watcher_present = self._check_status_notifier_watcher()
+        if tray_host_missing(sni_watcher_present):
             logger.warning(
                 "No StatusNotifierWatcher on D-Bus session bus; tray icon may not appear. "
                 "On GNOME, install gnome-shell-extension-appindicator."
             )
             if self.config_manager.get_bool("ui", "show_missing_tray_warning", True):
                 GLib.idle_add(self._show_missing_watcher_dialog)
+        elif not sni_watcher_present:
+            logger.info(
+                "No StatusNotifierWatcher on D-Bus session bus; "
+                "using the XEmbed system tray instead."
+            )
 
         # Create the menu
         self.menu = Gtk.Menu()

@@ -937,15 +937,86 @@ class TestTrayIndicator(unittest.TestCase):
             assert self.tray_indicator._check_status_notifier_watcher() is True
 
     def test_init_indicator_missing_watcher_shows_dialog(self):
-        with patch.object(
-            self.tray_indicator,
-            "_check_status_notifier_watcher",
-            return_value=False,
+        with (
+            patch.object(
+                self.tray_indicator,
+                "_check_status_notifier_watcher",
+                return_value=False,
+            ),
+            patch("vocalinux.ui.tray_indicator.has_xembed_tray", return_value=False),
         ):
             with patch.object(self.tray_indicator, "_show_missing_watcher_dialog") as mock_dialog:
                 result = self.tray_indicator._init_indicator()
                 self.assertEqual(result, False)
                 mock_dialog.assert_called_once()
+
+    def test_init_indicator_missing_watcher_with_xembed_tray_skips_warning(self) -> None:
+        from vocalinux.ui import tray_indicator as tray_module
+
+        with (
+            patch.object(
+                self.tray_indicator,
+                "_check_status_notifier_watcher",
+                return_value=False,
+            ),
+            patch.object(tray_module, "INDICATOR_USES_GMENU", False),
+            patch.object(tray_module, "is_wayland_session", return_value=False),
+            patch.object(tray_module, "has_xembed_tray", return_value=True),
+            patch.object(tray_module, "logger") as mock_logger,
+        ):
+            with patch.object(self.tray_indicator, "_show_missing_watcher_dialog") as mock_dialog:
+                result = self.tray_indicator._init_indicator()
+
+        self.assertEqual(result, False)
+        mock_dialog.assert_not_called()
+        warnings = " ".join(str(c.args[0]) for c in mock_logger.warning.call_args_list if c.args)
+        self.assertNotIn("StatusNotifierWatcher", warnings)
+        mock_logger.info.assert_any_call(
+            "No StatusNotifierWatcher on D-Bus session bus; using the XEmbed system tray instead."
+        )
+
+    def test_tray_host_missing_xembed_tray_counts_for_gtk3_backend_on_x11(self) -> None:
+        from vocalinux.ui import tray_indicator as tray_module
+
+        with (
+            patch.object(tray_module, "INDICATOR_USES_GMENU", False),
+            patch.object(tray_module, "is_wayland_session", return_value=False),
+            patch.object(tray_module, "has_xembed_tray", return_value=True),
+        ):
+            self.assertFalse(tray_module.tray_host_missing(False))
+            self.assertFalse(tray_module.tray_host_missing(True))
+
+    def test_tray_host_missing_xembed_tray_ignored_for_glib_backend(self) -> None:
+        from vocalinux.ui import tray_indicator as tray_module
+
+        with (
+            patch.object(tray_module, "INDICATOR_USES_GMENU", True),
+            patch.object(tray_module, "is_wayland_session", return_value=False),
+            patch.object(tray_module, "has_xembed_tray", return_value=True) as probe,
+        ):
+            self.assertTrue(tray_module.tray_host_missing(False))
+        probe.assert_not_called()
+
+    def test_tray_host_missing_xembed_tray_ignored_on_wayland(self) -> None:
+        from vocalinux.ui import tray_indicator as tray_module
+
+        with (
+            patch.object(tray_module, "INDICATOR_USES_GMENU", False),
+            patch.object(tray_module, "is_wayland_session", return_value=True),
+            patch.object(tray_module, "has_xembed_tray", return_value=True) as probe,
+        ):
+            self.assertTrue(tray_module.tray_host_missing(False))
+        probe.assert_not_called()
+
+    def test_tray_host_missing_without_any_host(self) -> None:
+        from vocalinux.ui import tray_indicator as tray_module
+
+        with (
+            patch.object(tray_module, "INDICATOR_USES_GMENU", False),
+            patch.object(tray_module, "is_wayland_session", return_value=False),
+            patch.object(tray_module, "has_xembed_tray", return_value=False),
+        ):
+            self.assertTrue(tray_module.tray_host_missing(False))
 
     def test_init_indicator_missing_watcher_respects_opt_out(self):
         get_bool = MagicMock(
@@ -960,10 +1031,13 @@ class TestTrayIndicator(unittest.TestCase):
             scheduled.append(func)
             return False  # do not execute callbacks
 
-        with patch.object(
-            self.tray_indicator,
-            "_check_status_notifier_watcher",
-            return_value=False,
+        with (
+            patch.object(
+                self.tray_indicator,
+                "_check_status_notifier_watcher",
+                return_value=False,
+            ),
+            patch("vocalinux.ui.tray_indicator.has_xembed_tray", return_value=False),
         ):
             with patch("vocalinux.ui.tray_indicator.GLib.idle_add", side_effect=record_idle):
                 result = self.tray_indicator._init_indicator()

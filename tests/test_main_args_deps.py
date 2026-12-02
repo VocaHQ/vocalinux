@@ -10,6 +10,7 @@ import sys
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
+from typing import Tuple
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -496,15 +497,18 @@ class TestMainFunction(unittest.TestCase):
     @patch("vocalinux.main.check_appindicator_support")
     @patch("vocalinux.main.parse_arguments")
     @patch("vocalinux.main.atexit")
-    def test_main_logs_warning_when_appindicator_support_missing(
+    def _run_main_without_watcher(
         self,
-        mock_atexit,
-        mock_parse_args,
-        mock_check_appindicator,
-        mock_check_display,
-        mock_check_deps,
-        mock_logging,
-    ):
+        tray_missing: bool,
+        mock_atexit: MagicMock,
+        mock_parse_args: MagicMock,
+        mock_check_appindicator: MagicMock,
+        mock_check_display: MagicMock,
+        mock_check_deps: MagicMock,
+        mock_logging: MagicMock,
+    ) -> Tuple[MagicMock, MagicMock]:
+        """Run main() with no SNI watcher; return (logger mock, tray module mock)."""
+        import vocalinux.ui
         from vocalinux.main import main
 
         mock_check_deps.return_value = True
@@ -531,6 +535,8 @@ class TestMainFunction(unittest.TestCase):
         }
 
         mock_speech_manager_ctor = MagicMock(side_effect=Exception("stop"))
+        mock_tray = MagicMock()
+        mock_tray.tray_host_missing.return_value = tray_missing
 
         with patch.dict(
             sys.modules,
@@ -541,7 +547,7 @@ class TestMainFunction(unittest.TestCase):
                     recognition_manager=MagicMock(SpeechRecognitionManager=mock_speech_manager_ctor)
                 ),
                 "vocalinux.text_injection.text_injector": MagicMock(),
-                "vocalinux.ui.tray_indicator": MagicMock(),
+                "vocalinux.ui.tray_indicator": mock_tray,
                 "vocalinux.ui.action_handler": MagicMock(),
                 "vocalinux.ui.config_manager": mock_config_manager,
                 "vocalinux.ui.logging_manager": MagicMock(),
@@ -550,15 +556,30 @@ class TestMainFunction(unittest.TestCase):
                 "vocalinux.ui.autostart_manager": MagicMock(),
             },
         ):
-            with patch("vocalinux.main.logger") as mock_logger:
-                with pytest.raises(SystemExit):
-                    main()
+            # An earlier real import leaves the submodule as a package attribute,
+            # which `from .ui import tray_indicator` would prefer.
+            with patch.object(vocalinux.ui, "tray_indicator", mock_tray, create=True):
+                with patch("vocalinux.main.logger") as mock_logger:
+                    with pytest.raises(SystemExit):
+                        main()
 
-                mock_logger.warning.assert_any_call(
-                    "No StatusNotifierWatcher found on D-Bus session bus."
-                )
-                mock_logger.warning.assert_any_call("The system tray icon may not appear.")
-                mock_speech_manager_ctor.assert_called_once()
+        mock_speech_manager_ctor.assert_called_once()
+        return mock_logger, mock_tray
+
+    def test_main_logs_warning_when_appindicator_support_missing(self) -> None:
+        mock_logger, mock_tray = self._run_main_without_watcher(True)
+
+        mock_tray.tray_host_missing.assert_called_once_with(False)
+        mock_logger.warning.assert_any_call("No StatusNotifierWatcher found on D-Bus session bus.")
+        mock_logger.warning.assert_any_call("The system tray icon may not appear.")
+
+    def test_main_skips_warning_when_xembed_tray_hosts_icon(self) -> None:
+        mock_logger, mock_tray = self._run_main_without_watcher(False)
+
+        mock_tray.tray_host_missing.assert_called_once_with(False)
+        warnings = [c.args[0] for c in mock_logger.warning.call_args_list if c.args]
+        self.assertNotIn("No StatusNotifierWatcher found on D-Bus session bus.", warnings)
+        self.assertNotIn("The system tray icon may not appear.", warnings)
 
     @patch("vocalinux.main.logging")
     @patch("vocalinux.main.check_dependencies")
