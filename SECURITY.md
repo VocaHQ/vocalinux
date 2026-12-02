@@ -39,7 +39,7 @@ Vocalinux is built for local-first dictation:
 
 - Local engines process audio on-device after you download a model
 - No Voca account is required for local engines
-- No usage telemetry in the installed application
+- No usage telemetry in the installed application, including from bundled libraries: the official onnxruntime wheels used for Silero VAD report to Microsoft by default, so Vocalinux sets `ORT_DISABLE_TELEMETRY=1` before onnxruntime can load (fixed after v0.18.6)
 - Models download once and stay in local cache
 - Downloads are checked against pinned checksums before install
 
