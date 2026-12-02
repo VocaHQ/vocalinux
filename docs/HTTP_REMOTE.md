@@ -316,6 +316,7 @@ compatible response shapes above.
 | FunASR/SenseVoice server returns model errors | Model field does not match the served model | Try `sensevoice`, `paraformer`, or the exact model configured on the server |
 | SenseVoice labels appear in injected text | Wrapper returned labels somewhere other than the leading transcript prefix | Return plain text in `text` and put language/emotion/speech labels in JSON metadata |
 | Transcription always empty | Server rejected the WAV (sample rate, channels) | Confirm server accepts 16 kHz mono 16-bit WAV; check server logs |
+| Log says "Remote API at … did not respond within N s" | Server is reachable but transcription took longer than the client timeout | Raise `speech_recognition.remote_api_timeout_seconds` in `~/.config/vocalinux/config.json`, or use a faster model on the server |
 | First transcription is slow | Cold model load on the server | Warm the server before dictating, or raise `speech_recognition.remote_api_timeout_seconds` in `~/.config/vocalinux/config.json` |
 | Garbled text in foreign language | Wrong `language` setting | Set the language explicitly in Settings instead of `auto` |
 
