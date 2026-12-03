@@ -30,7 +30,7 @@ bash /tmp/vl.sh --upgrade
 ```bash
 cd vocalinux
 git fetch origin
-git checkout v0.18.6
+git checkout v0.19.0
 ./install.sh
 ```
 
@@ -86,6 +86,44 @@ vocalinux
 ```
 
 Missing system packages: see [INSTALL.md](INSTALL.md) or [DISTRO_COMPATIBILITY.md](DISTRO_COMPATIBILITY.md).
+
+---
+
+## What's New in v0.19.0
+
+0.19.0 is a **minor** on the stable line. Default engine is still whisper.cpp. The most important change is a privacy fix: the official onnxruntime wheels that Silero VAD uses ship Microsoft telemetry switched on, and Vocalinux now turns it off before onnxruntime loads. The release also brings the Parakeet engine to the Flatpak, sends custom dictionary terms to Remote API servers, and gives ALSA microphones readable names, along with fixes for reports filed after 0.18.6.
+
+### 0.19 series highlights
+
+| Feature | Description |
+|---------|-------------|
+| **No telemetry from onnxruntime** | The onnxruntime wheels used for Silero VAD upload OS name, CPU model, RAM and a device ID to `mobile.events.data.microsoft.com` by default, even when VAD is off. Vocalinux now sets `ORT_DISABLE_TELEMETRY=1` before onnxruntime loads, so nothing is sent and no device ID is written (#1096; reported in discussion #1063 by @vikiSi) |
+| **Parakeet in the Flatpak** | The Flatpak bundles sherpa-onnx, so the Parakeet engine runs there on x86_64 and aarch64 (#1051; fixes #1032 reported by @plaffitt) |
+| **Custom dictionary for Remote API** | Dictionary terms bias Remote API transcription too: Mistral's `context_bias` or the OpenAI `prompt` field, chosen automatically (`speech_recognition.remote_api_bias_mode`) (#1052; fixes #1046 reported by @mrlatenight) |
+| **Readable microphone names** | ALSA inputs are named by their PipeWire description, such as "Digital Microphone", instead of `sof-hda-dsp: - (hw:0,6)` (#1053; refs #1029 reported by @cmcclung-ANGENG) |
+| **Debug logging from a terminal** | Starting `vocalinux` from a terminal turns on debug logging, so you don't need to restart with `--debug` to collect logs (#1065 by @kushaldave002; fixes #1058 reported by @hopsayer) |
+| **Configurable limits** | `post_processing.timeout_seconds`, `speech_recognition.max_segment_seconds` and the Remote API timeout can be set in `config.json`; defaults are unchanged (#1079; fixes #1073 reported by @devnix) |
+
+### Bug fixes in v0.19.0
+
+- A wedged PortAudio backend (for example `pipewire-jack`) can no longer hang PortAudio shutdown (`PyAudio.terminate()`) at the end of capture and block every later dictation (#1076; fixes #1072 reported by @xeon826)
+- On KDE Plasma Wayland without gtk-layer-shell, Vocalinux no longer opens an empty, transparent window that quits the app when closed (#1077; fixes #1030 reported by @Satlinker and #1060 reported by @big-waffles77)
+- French (Canada) keyboard layouts are recognized as French instead of Catalan, and XKB layout variants are kept for language detection (#1078; fixes #1070 reported by @lavoie005)
+- Typing into XWayland apps while the clipboard holds an image keeps the image and no longer mangles non-ASCII text or reports false success (#1080; fixes #1056 reported by @hopsayer)
+- Shortcuts can use shifted keys, non-US punctuation, dead keys and numpad keys instead of failing with "Need a modifier + key" (#1081; fixes #1074 reported by @darksylinc)
+- With an XEmbed system tray (Xfce, LXDE, stalonetray and similar) but no StatusNotifierWatcher, Vocalinux no longer warns on every launch that the tray icon may not appear (#1098)
+- A Remote API request that times out, returns an HTTP error or sends an unexpected response is reported as such, instead of "Cannot connect to server or API format not supported" (#1099)
+
+### Also in v0.19.0
+
+- The Snap build fails its artifact gate if alsa-lib predates USN-9208-1 (#1095)
+- Installer tests verify remote release selection and revision integrity (#1045 by @sesav) and stay away from a running Vocalinux (#1089 by @clintonwanner)
+
+AppImage and Snap still ship whisper.cpp only; the Flatpak now ships whisper.cpp and Parakeet.
+
+If you ran an earlier release with onnxruntime installed, it may have left `~/.cache/Microsoft/DeveloperTools/.onnxruntime/`. Vocalinux does not delete it because other onnxruntime apps share that path; remove it yourself if nothing else on your machine uses onnxruntime.
+
+See the [full changelog](https://github.com/VocaHQ/vocalinux/releases/tag/v0.19.0).
 
 ---
 

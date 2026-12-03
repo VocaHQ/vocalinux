@@ -105,6 +105,11 @@
   </content_rating>
 
   <releases>
+    <release version="0.19.0" date="2026-12-03">
+      <description>
+        <p>Vocalinux now turns off the Microsoft telemetry that onnxruntime, used for Silero VAD, sends by default. This Flatpak now ships the Parakeet engine alongside whisper.cpp. Custom dictionary terms reach Remote API servers, microphones show their PipeWire names, starting from a terminal turns on debug logging, and the post-processing timeout, maximum segment length and Remote API timeout are configurable. Fixes: capture teardown can no longer block dictation forever, no empty window on KDE Plasma without gtk-layer-shell, French (Canada) layouts are detected as French, images on the clipboard survive typing into XWayland apps, shortcuts accept non-US punctuation and numpad keys, and Remote API failures name the real cause, such as a timeout.</p>
+      </description>
+    </release>
     <release version="0.18.6" date="2026-11-08">
       <description>
         <p>Patch: the paste chord no longer leaves Ctrl held on Sway and other wlroots compositors, Quit from the dock or taskbar closes Vocalinux on GNOME Wayland, the Wayland fallback overlay no longer opens as a large empty window, this Flatpak bundles gtk-layer-shell so the overlay stays out of the taskbar on KDE and wlroots, the Settings layout readout follows layout switches, and the microphone tooltip shows the full device name. This Flatpak still ships whisper.cpp only.</p>

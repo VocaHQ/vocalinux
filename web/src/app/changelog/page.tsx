@@ -15,6 +15,21 @@ import { absoluteUrl, AUTHOR_PERSON, buildPageMetadata } from "@/lib/seo";
 
 const releases = [
   {
+    version: "v0.19.0",
+    date: "2026-12-03",
+    type: "stable",
+    highlights: [
+      "Vocalinux turns off the Microsoft telemetry that onnxruntime, used for Silero VAD, sends by default; nothing is uploaded and no device ID is written (PR #1096)",
+      "The Flatpak ships the Parakeet engine on x86_64 and aarch64 (PR #1051)",
+      "Custom dictionary terms bias the Remote API engine through Mistral context_bias or the OpenAI prompt field (PR #1052)",
+      "ALSA microphones show their PipeWire names, such as Digital Microphone (PR #1053)",
+      "Starting vocalinux from a terminal turns on debug logging (PR #1065), and post-processing timeout, maximum segment length and Remote API timeout are configurable (PR #1079)",
+      "A wedged PortAudio backend such as pipewire-jack can no longer hang PortAudio shutdown and block dictation forever (PR #1076), and KDE Plasma without gtk-layer-shell no longer shows an empty window (PR #1077)",
+      "French (Canada) layouts are detected as French (PR #1078), XWayland typing keeps images on the clipboard and non-ASCII text intact (PR #1080), and shortcuts accept non-US punctuation and numpad keys (PR #1081)",
+      "The missing-tray warning no longer appears when an XEmbed tray shows the icon (PR #1098), and Remote API failures name the real cause, such as a timeout (PR #1099)",
+    ],
+  },
+  {
     version: "v0.18.6",
     date: "2026-11-08",
     type: "stable",

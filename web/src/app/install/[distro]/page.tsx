@@ -63,7 +63,7 @@ const RPM_OPTION: InstallOption = {
 
 const FLATPAK_OPTION: InstallOption = {
   label: "Flatpak from the VocaHQ remote",
-  note: "Not on Flathub. The self-hosted vocahq remote updates with flatpak update and ships whisper.cpp only.",
+  note: "Not on Flathub. The self-hosted vocahq remote updates with flatpak update and ships whisper.cpp and Parakeet.",
   command:
     "flatpak install https://vocahq.github.io/vocalinux-flatpak/com.vocalinux.Vocalinux.flatpakref",
 };
