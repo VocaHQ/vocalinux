@@ -480,5 +480,26 @@ class TestQueryXserverXkbRules(unittest.TestCase):
         self.assertIsNone(self._query())
 
 
+class TestSwitchEngineKeepsXWaylandKeymap(unittest.TestCase):
+    """The ``ibus engine NAME`` CLI also runs ``setxkbmap -layout <engine layout>``.
+
+    On GNOME Wayland that replaced XWayland's multi-group keymap with one layout
+    after every dictation, so X11 apps could not reach the other input sources.
+    """
+
+    @patch("vocalinux.text_injection.ibus_engine.get_current_engine", return_value="hangul")
+    @patch("time.sleep")
+    @patch("subprocess.run")
+    def test_switches_through_the_bus_without_running_a_command(self, mock_run, _sleep, _current):
+        with patch("vocalinux.text_injection.ibus_engine.IBus") as mock_ibus:
+            mock_ibus.Bus.return_value.set_global_engine.return_value = True
+            from vocalinux.text_injection.ibus_engine import switch_engine
+
+            self.assertTrue(switch_engine("hangul"))
+
+        mock_ibus.Bus.return_value.set_global_engine.assert_called_once_with("hangul")
+        mock_run.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
