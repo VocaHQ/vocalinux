@@ -47,6 +47,7 @@ from ..audio.capture import (  # noqa: F401  (re-exported for compatibility)
     _safe_close_stream,
     _setup_alsa_error_handler,
     get_audio_input_devices,
+    portaudio,
     test_audio_input,
 )
 from ..audio.pipewire import PipeWireCaptureSource, is_pipewire_device
@@ -3424,6 +3425,15 @@ class SpeechRecognitionManager:
         except ValueError:
             pass
 
+    @contextmanager
+    def keep_audio_ready(self) -> Iterator[None]:
+        """Warm PortAudio only for the lifetime of the interactive app."""
+        portaudio.start()
+        try:
+            yield
+        finally:
+            portaudio.stop()
+
     def set_audio_device(self, device_index: Optional[int], device_name: Optional[str] = None):
         """
         Set the audio input device to use.
@@ -3437,8 +3447,9 @@ class SpeechRecognitionManager:
                 f"Audio device changed from {self.audio_device_index} "
                 f"to {device_index} (name: {device_name})"
             )
-        self.audio_device_index = device_index
-        self.audio_device_name = device_name
+            self.audio_device_index = device_index
+            self.audio_device_name = device_name
+            portaudio.refresh()
 
     def get_audio_device(self) -> Optional[int]:
         """Get the currently configured audio device index."""
@@ -4150,6 +4161,8 @@ class SpeechRecognitionManager:
                 if session.stall_recovery_attempted:
                     return False
                 session.stall_recovery_attempted = True
+            if audio is not None:
+                portaudio.invalidate()
             recovered = self._attempt_audio_reconnection(audio, should_continue=recording)
             validation_error = getattr(self._capture_source, "last_error", None)
             if isinstance(validation_error, CaptureStalledError):
@@ -4172,9 +4185,11 @@ class SpeechRecognitionManager:
             source = self._new_capture_source()
             audio = None
             if getattr(source, "requires_pyaudio", True):
-                import pyaudio
-
-                self._pyaudio_instance = pyaudio.PyAudio()
+                if source.device_name and portaudio.missing_device(
+                    source.device_index, source.device_name
+                ):
+                    portaudio.refresh()
+                self._pyaudio_instance = portaudio.new_instance()
                 audio = self._pyaudio_instance
                 source.audio = audio
             self._capture_source = source
@@ -4461,6 +4476,8 @@ class SpeechRecognitionManager:
             try:
                 # Reconnection may have rebuilt the source even on failure.
                 source = self._capture_source or source
+                if failure is not None and getattr(source, "requires_pyaudio", False):
+                    portaudio.invalidate()
                 if source is not None:
                     source.close()
             except (OSError, RuntimeError) as e:
@@ -4962,6 +4979,9 @@ class SpeechRecognitionManager:
             if restart_needed:
                 self._finish_recognition_before_reconfigure()
                 self._wait_for_model_settings_handoff()
+            device_requested = audio_device_index is not None or audio_device_name is not None
+            if device_requested:
+                previous_device = (self.audio_device_index, self.audio_device_name)
             restarted = self._apply_reconfigure(
                 request,
                 engine=engine,
@@ -4977,6 +4997,11 @@ class SpeechRecognitionManager:
                 **kwargs,
             )
             outcome.reload_for_resume = not restarted
+            if device_requested and previous_device != (
+                self.audio_device_index,
+                self.audio_device_name,
+            ):
+                portaudio.refresh()
 
     @staticmethod
     def _hot_reconfigure_settings(
@@ -5562,9 +5587,7 @@ class SpeechRecognitionManager:
             audio = getattr(self, "_pyaudio_instance", None)
             if audio is None:
                 try:
-                    import pyaudio
-
-                    audio = pyaudio.PyAudio()
+                    audio = portaudio.new_instance()
                     self._pyaudio_instance = audio
                     source.audio = audio
                 except (ImportError, OSError, AttributeError) as e:

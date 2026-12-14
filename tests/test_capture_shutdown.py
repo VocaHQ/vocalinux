@@ -2102,3 +2102,335 @@ def test_wedged_pyaudio_terminate_does_not_permanently_block_next_dictation(
         release_terminate.set()
         if terminate_started.is_set():
             assert terminate_finished.wait(1.0)
+
+
+@pytest.fixture
+def audio_handles(monkeypatch: pytest.MonkeyPatch) -> list[MagicMock]:
+    """Give every PyAudio construction its own handle, without probing hardware."""
+    handles: list[MagicMock] = []
+
+    def create() -> MagicMock:
+        audio = MagicMock()
+        audio.get_default_input_device_info.return_value = {"index": 0, "name": "Mic"}
+        audio.get_device_count.return_value = 0
+        handles.append(audio)
+        return audio
+
+    monkeypatch.setitem(sys.modules, "pyaudio", MagicMock(PyAudio=create, paInt16=8))
+    monkeypatch.setattr(capture, "get_system_audio_sources", lambda: [])
+    monkeypatch.setattr(capture, "_open_capture_stream", lambda *_args: (1, 16000, MagicMock()))
+    return handles
+
+
+def test_portaudio_stays_initialized_between_dictations(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def end_session(*_args: object, **_kwargs: object) -> None:
+        manager.should_record = False
+
+    monkeypatch.setattr(capture, "_read_frames_bounded", end_session)
+    assert not audio_handles
+    with manager.keep_audio_ready():
+        (keeper,) = audio_handles
+        for cycle in range(2):
+            manager.should_record = True
+            manager.state = RecognitionState.LISTENING
+            manager._record_audio()
+            assert len(audio_handles) == cycle + 2
+            audio_handles[-1].terminate.assert_called_once_with()
+            keeper.terminate.assert_not_called()
+            keeper.open.assert_not_called()
+            assert manager._pyaudio_instance is None
+    keeper.terminate.assert_called_once_with()
+
+
+def test_saved_mic_plugged_in_after_startup_refreshes_once(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PortAudio sees the new mic only after the startup snapshot is released."""
+    manager.set_audio_device(0, "USB Mic")
+    module = sys.modules["pyaudio"]
+    create = module.PyAudio
+    devices = [
+        {"name": "Built-in Mic", "maxInputChannels": 1},
+        {"name": "USB Mic", "maxInputChannels": 1},
+    ]
+
+    def create_with_snapshot() -> MagicMock:
+        audio = create()
+        audio.get_device_count.return_value = 2 if audio_handles[0].terminate.called else 1
+        audio.get_device_info_by_index.side_effect = devices.__getitem__
+        return audio
+
+    def end_session(*_args: object, **_kwargs: object) -> None:
+        manager.should_record = False
+
+    open_stream = Mock(return_value=(1, 16000, MagicMock()))
+    monkeypatch.setattr(module, "PyAudio", create_with_snapshot)
+    monkeypatch.setattr(capture, "_open_capture_stream", open_stream)
+    monkeypatch.setattr(capture, "_read_frames_bounded", end_session)
+    with manager.keep_audio_ready():
+        for _ in range(2):
+            manager.should_record = True
+            manager.state = RecognitionState.LISTENING
+            manager._record_audio()
+            open_stream.assert_called_once_with(audio_handles[-1], 1)
+            open_stream.reset_mock()
+        startup, refreshed, first, second = audio_handles
+        startup.terminate.assert_called_once_with()
+        refreshed.terminate.assert_not_called()
+        first.terminate.assert_called_once_with()
+        second.terminate.assert_called_once_with()
+
+
+def test_portaudio_refresh_and_device_changes(
+    manager: rm.SpeechRecognitionManager, audio_handles: list[MagicMock]
+) -> None:
+    with manager.keep_audio_ready():
+        (first,) = audio_handles
+        manager.set_audio_device(None)
+        manager.reconfigure(vad_sensitivity=1)
+        first.terminate.assert_not_called()
+        manager.set_audio_device(2, "USB")
+        first.terminate.assert_called_once_with()
+        second = audio_handles[-1]
+        manager.reconfigure(audio_device_index=-1)
+        second.terminate.assert_called_once_with()
+        third = audio_handles[-1]
+        capture.get_audio_input_devices(pulse_sources=[])
+        third.terminate.assert_called_once_with()
+        assert sum(not handle.terminate.called for handle in audio_handles) == 1
+    for handle in audio_handles:
+        handle.terminate.assert_called_once_with()
+        handle.open.assert_not_called()
+
+
+def test_device_change_during_capture_does_not_pin_old_device_list(
+    manager: rm.SpeechRecognitionManager, audio_handles: list[MagicMock]
+) -> None:
+    with manager.keep_audio_ready():
+        source = capture.PortAudioCaptureSource()
+        source.open()
+        keeper, session = audio_handles
+        manager.set_audio_device(1, "USB")
+        keeper.terminate.assert_called_once_with()
+        session.terminate.assert_not_called()
+        source.close()
+        assert all(handle.terminate.called for handle in audio_handles)
+        source.open()
+        source.close()
+        assert sum(not handle.terminate.called for handle in audio_handles) == 1
+
+
+def test_portaudio_recovery_drops_keepalive(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager._reconnection_delay = 0
+    manager.should_record = True
+    manager.state = RecognitionState.LISTENING
+    monkeypatch.setattr(
+        capture, "_read_frames_bounded", Mock(side_effect=capture.CaptureStalledError("stall"))
+    )
+    with manager.keep_audio_ready():
+        manager._record_audio()
+        assert manager._session.stall_recovery_attempted
+        assert all(handle.terminate.called for handle in audio_handles)
+
+
+@pytest.mark.parametrize("wedged", ["keeper", "session"])
+def test_portaudio_keepalive_bounded_teardown(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    wedged: str,
+) -> None:
+    monkeypatch.setattr(capture, "_PYAUDIO_TERMINATE_SECONDS", 0.03)
+    release = threading.Event()
+    workers: list[threading.Thread] = []
+
+    def blocked_terminate() -> None:
+        workers.append(threading.current_thread())
+        release.wait(2)
+
+    try:
+        with manager.keep_audio_ready():
+            source = capture.PortAudioCaptureSource()
+            source.open()
+            keeper, session = audio_handles
+            stuck = keeper if wedged == "keeper" else session
+            stuck.terminate.side_effect = blocked_terminate
+            start = time.monotonic()
+            source.close()
+            if wedged == "session":
+                keeper.terminate.assert_called_once_with()
+        assert time.monotonic() - start < 0.5
+        for handle in audio_handles:
+            handle.terminate.assert_called_once_with()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(1)
+            assert not worker.is_alive()
+
+
+def test_portaudio_unavailable_does_not_prevent_startup(
+    manager: rm.SpeechRecognitionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "pyaudio", None)
+    with manager.keep_audio_ready():
+        manager.set_audio_device(1)
+
+
+def test_failed_keepalive_retries_after_session_initializes(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = sys.modules["pyaudio"]
+    create = module.PyAudio
+    monkeypatch.setattr(module, "PyAudio", Mock(side_effect=OSError("backend unavailable")))
+    with manager.keep_audio_ready():
+        assert not audio_handles
+        monkeypatch.setattr(module, "PyAudio", create)
+        source = capture.PortAudioCaptureSource()
+        source.open()
+        source.close()
+        assert len(audio_handles) == 2
+        assert sum(not handle.terminate.called for handle in audio_handles) == 1
+    for handle in audio_handles:
+        handle.terminate.assert_called_once_with()
+
+
+def test_concurrent_device_refresh_and_shutdown(
+    manager: rm.SpeechRecognitionManager,
+    audio_handles: list[MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entering_refresh = threading.Event()
+    release = threading.Event()
+    module = sys.modules["pyaudio"]
+    create = module.PyAudio
+
+    def refresh() -> MagicMock:
+        entering_refresh.set()
+        assert release.wait(2)
+        return create()
+
+    with manager.keep_audio_ready():
+        monkeypatch.setattr(module, "PyAudio", refresh)
+        worker = threading.Thread(target=manager.set_audio_device, args=(3, "New mic"))
+        worker.start()
+        try:
+            assert entering_refresh.wait(1)
+            audio_handles[0].terminate.assert_called_once_with()
+        finally:
+            release.set()
+    worker.join(1)
+    assert not worker.is_alive()
+    assert len(audio_handles) == 2
+    for handle in audio_handles:
+        handle.terminate.assert_called_once_with()
+    manager.set_audio_device(None)
+    assert len(audio_handles) == 2
+
+
+@pytest.mark.parametrize("initializing", ["keeper", "session"])
+def test_portaudio_stop_disables_blocked_initialization(
+    monkeypatch: pytest.MonkeyPatch, audio_handles: list[MagicMock], initializing: str
+) -> None:
+    """Shutdown must take effect even when the device probe outlives its deadline."""
+    runtime = capture._PortAudioRuntime()
+    monkeypatch.setattr(capture, "_PYAUDIO_TERMINATE_SECONDS", 0.03)
+    entered = threading.Event()
+    release = threading.Event()
+    module = sys.modules["pyaudio"]
+    create = module.PyAudio
+
+    def blocked_init() -> MagicMock:
+        entered.set()
+        assert release.wait(2)
+        return create()
+
+    if initializing == "session":
+        runtime.start()
+    monkeypatch.setattr(module, "PyAudio", blocked_init)
+    target = runtime.start if initializing == "keeper" else runtime.new_instance
+    worker = threading.Thread(target=target)
+    worker.start()
+    try:
+        assert entered.wait(1)
+        started = time.monotonic()
+        runtime.stop()
+        assert time.monotonic() - started < 0.5
+        assert not runtime._enabled
+    finally:
+        release.set()
+        worker.join(1)
+    assert not worker.is_alive()
+    audio_handles[0].terminate.assert_called_once_with()
+    assert runtime._keeper is None
+    runtime.refresh()
+    if initializing == "session":
+        _, session = audio_handles
+        session.terminate.assert_not_called()
+        assert runtime.terminate(session)
+    else:
+        assert len(audio_handles) == 1
+
+
+@pytest.mark.parametrize("wedged", ["keeper", "session"])
+def test_wedged_termination_defers_only_the_keepalive(
+    monkeypatch: pytest.MonkeyPatch, audio_handles: list[MagicMock], wedged: str
+) -> None:
+    """Dictation can resume while a timed-out worker still blocks re-warming."""
+    runtime = capture._PortAudioRuntime()
+    monkeypatch.setattr(capture, "_PYAUDIO_TERMINATE_SECONDS", 0.03)
+    release = threading.Event()
+    entered = threading.Event()
+    workers: list[threading.Thread] = []
+
+    def blocked_terminate() -> None:
+        workers.append(threading.current_thread())
+        entered.set()
+        assert release.wait(2)
+
+    runtime.start()
+    (keeper,) = audio_handles
+    try:
+        if wedged == "keeper":
+            keeper.terminate.side_effect = blocked_terminate
+            runtime.refresh()
+            expected = [keeper]
+        else:
+            session = runtime.new_instance()
+            session.terminate.side_effect = blocked_terminate
+            assert not runtime.terminate(session)
+            expected = [keeper, session]
+        assert entered.wait(1)
+        runtime.refresh()
+        runtime.stop()
+        runtime.start()
+        assert audio_handles == expected
+        healthy = runtime.new_instance()
+        assert audio_handles == [*expected, healthy]
+        assert runtime._keeper is None
+        assert runtime.terminate(healthy)
+        assert workers[0].is_alive()
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(1)
+            assert not worker.is_alive()
+
+    runtime.refresh()
+    assert len(audio_handles) == len(expected) + 2
+    assert runtime._keeper is audio_handles[-1]
+    runtime.stop()
+    for handle in audio_handles:
+        handle.terminate.assert_called_once_with()

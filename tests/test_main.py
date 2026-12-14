@@ -285,8 +285,12 @@ class TestMainModule(unittest.TestCase):
             mock_action_instance.handle_action.assert_called_once_with("select_all")
             mock_speech_instance.register_state_callback.assert_called_once()
 
-            # Verify the tray indicator was started
+            # The app owns the PortAudio lifetime around its tray loop.
+            mock_speech_instance.keep_audio_ready.assert_called_once_with()
+            lifetime = mock_speech_instance.keep_audio_ready.return_value
+            lifetime.__enter__.assert_called_once_with()
             mock_tray_instance.run.assert_called_once()
+            lifetime.__exit__.assert_called_once_with(None, None, None)
 
     @patch("vocalinux.main.check_dependencies")
     @patch("vocalinux.speech_recognition.recognition_manager.SpeechRecognitionManager")
