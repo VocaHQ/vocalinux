@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -128,11 +129,18 @@ def test_debian_version_comparison_follows_dpkg(left: str, right: str, expected:
     assert CHECK.compare_debian_versions(right, left) == -expected
 
 
-def snapcraft_manifest(root: Path, alsa: str = "1.2.11-1ubuntu0.5", omit: str = "") -> None:
+def snapcraft_manifest(
+    root: Path,
+    alsa: str = "1.2.11-1ubuntu0.5",
+    gdk: str = "2.42.10+dfsg-3ubuntu3.4",
+    omit: str = "",
+) -> None:
     """Write a build-info manifest shaped like snapcraft's, with both package lists."""
     packages = [
         f"{name}={alsa}" for name in ("libasound2t64", "libasound2-data") if name != omit
     ] + ["libasound2-plugins=1.2.7.1-1ubuntu5"]
+    if omit != "libgdk-pixbuf2.0-common":
+        packages.append(f"libgdk-pixbuf2.0-common={gdk}")
     entries = "".join(f"    - {entry}\n" for entry in packages)
     path = root / CHECK.SNAPCRAFT_MANIFEST
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +174,38 @@ def test_stage_package_floor_fails_closed(
     """Reject alsa-lib predating USN-9208-1 or a manifest missing a floored package."""
     snapcraft_manifest(tmp_path, alsa=alsa, omit=omit)
     with pytest.raises(RuntimeError, match=message):
+        CHECK.audit_stage_packages(tmp_path)
+
+
+def test_stage_package_floor_accepts_fixed_gdk_pixbuf(tmp_path: Path) -> None:
+    """USN-9842-1's fixed gdk-pixbuf, and anything newer, passes the gate."""
+    snapcraft_manifest(tmp_path)
+    CHECK.audit_stage_packages(tmp_path)
+    snapcraft_manifest(tmp_path, gdk="2.42.10+dfsg-3ubuntu3.5")
+    CHECK.audit_stage_packages(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("gdk", "omit", "message"),
+    [
+        (
+            "2.42.10+dfsg-3ubuntu3.3",
+            "",
+            "older than the 2.42.10+dfsg-3ubuntu3.4 security floor",
+        ),
+        (
+            "2.42.10+dfsg-3ubuntu3.4",
+            "libgdk-pixbuf2.0-common",
+            "libgdk-pixbuf2.0-common is not recorded",
+        ),
+    ],
+)
+def test_stage_package_floor_fails_closed_gdk_pixbuf(
+    tmp_path: Path, gdk: str, omit: str, message: str
+) -> None:
+    """Reject gdk-pixbuf predating USN-9842-1 or a manifest missing the package."""
+    snapcraft_manifest(tmp_path, gdk=gdk, omit=omit)
+    with pytest.raises(RuntimeError, match=re.escape(message)):
         CHECK.audit_stage_packages(tmp_path)
 
 

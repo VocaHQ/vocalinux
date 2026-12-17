@@ -62,7 +62,10 @@ place for inspection; use a disposable host, not your normal Vocalinux install.
 The audit also reads the Snapcraft build-info manifest (`snap/manifest.yaml`)
 and enforces security floors for staged native packages. alsa-lib
 (`libasound2t64`, `libasound2-data`) must be at least `1.2.11-1ubuntu0.5`, the
-fix for [USN-9208-1](https://ubuntu.com/security/notices/USN-9208-1). The gate
+fix for [USN-9208-1](https://ubuntu.com/security/notices/USN-9208-1).
+gdk-pixbuf (`libgdk-pixbuf2.0-common`) must be at least
+`2.42.10+dfsg-3ubuntu3.4`, the fix for
+[USN-9842-1](https://ubuntu.com/security/notices/USN-9842-1). The gate
 fails closed if the manifest is missing, a floored package is not recorded, or
 any recorded copy is older than its floor.
 
