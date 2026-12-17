@@ -450,17 +450,20 @@ class DictationOverlay:
         mode = self.controller.mode
         if mode is None:
             self._stop_animation()
-            if not self.controller.enabled:
+            if not self.controller.enabled or not self._display_is_wayland():
                 # Turned off: nothing maps the window again until it is
                 # re-enabled, so unmap it. A transparent mapped window still
                 # shows in the dock on Wayland without layer shell (#1010).
+                # On X11/XWayland, remapping our override-redirect window does
+                # not take focus, and opacity is not reliably applied to it
+                # (Mutter), which leaves the last orb frame frozen on screen.
                 if self._window.get_visible():
                     self._window.hide()
                 return
             # Opacity 0 instead of hide() — hide/show cycles re-activate the
             # window on many Wayland compositors and steal editor focus (which
             # breaks IBus/wtype injection into the previously focused app).
-            # On a non-composited display opacity is a no-op, so hide the
+            # Without compositing opacity is a no-op, so hide the
             # window outright rather than leave a stale orb claiming the mic
             # is live.
             try:
@@ -473,6 +476,9 @@ class DictationOverlay:
                 composited = False
             if not composited and self._window.get_visible():
                 self._window.hide()
+            # Repaint so the surface holds a cleared frame, not the last orb.
+            if self._drawing_area is not None:
+                self._drawing_area.queue_draw()
             return
 
         # Keep the first visible frame at the correct position.
@@ -602,10 +608,25 @@ class DictationOverlay:
         # Keep ticking while visible.
         return self.controller.visible
 
+    def _clear_surface(self, cr) -> None:
+        """Clear to fully transparent (SOURCE then OVER for compositors with alpha)."""
+        try:
+            import cairo as _cairo
+
+            cr.set_operator(_cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+            cr.set_operator(_cairo.OPERATOR_OVER)
+        except Exception:
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+
     def _on_draw(self, widget, cr) -> bool:
         """Cairo draw: soft multi-ring glow + solid core at bottom-center of strip."""
         mode = self.controller.mode
         if mode is None:
+            # Never leave a stale orb on a window that is still mapped.
+            self._clear_surface(cr)
             return False
 
         width = widget.get_allocated_width()
@@ -617,17 +638,7 @@ class DictationOverlay:
         orb = float(min(_ORB_SIZE, width, height))
         base_r, base_g, base_b = _COLORS[mode]
 
-        # Clear to fully transparent (SOURCE then OVER for compositors with alpha).
-        try:
-            import cairo as _cairo
-
-            cr.set_operator(_cairo.OPERATOR_SOURCE)
-            cr.set_source_rgba(0, 0, 0, 0)
-            cr.paint()
-            cr.set_operator(_cairo.OPERATOR_OVER)
-        except Exception:
-            cr.set_source_rgba(0, 0, 0, 0)
-            cr.paint()
+        self._clear_surface(cr)
 
         # Pulse 0..1 → soft scale/alpha modulation (quieter while processing).
         if mode == MODE_PROCESSING:
