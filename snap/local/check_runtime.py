@@ -26,6 +26,8 @@ STAGE_PACKAGE_FLOORS = {
     # USN-9208-1 (alsa-lib: CVE-2026-90781, CVE-2026-96674), Ubuntu 24.04.
     "libasound2t64": "1.2.11-1ubuntu0.5",
     "libasound2-data": "1.2.11-1ubuntu0.5",
+    # USN-9842-1 (gdk-pixbuf: CVE-2026-81893), Ubuntu 24.04.
+    "libgdk-pixbuf2.0-common": "2.42.10+dfsg-3ubuntu3.4",
 }
 _STAGE_ENTRY = re.compile(
     r"""^\s*-\s*['"]?([a-z0-9][a-z0-9+.-]*)(?::[a-z0-9-]+)?=([^\s'"]+)['"]?\s*$"""
