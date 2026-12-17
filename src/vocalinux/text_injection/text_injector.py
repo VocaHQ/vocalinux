@@ -1404,7 +1404,8 @@ class TextInjector:
             cmd = ["wl-copy"]
             if sensitive and self._wl_copy_supports_sensitive():
                 cmd.append("--sensitive")
-            cmd.append(text)
+            # "--" keeps text that starts with "-" from being read as an option.
+            cmd += ["--", text]
             subprocess.run(
                 cmd,
                 check=True,
