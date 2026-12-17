@@ -15,6 +15,15 @@ import path from "node:path";
 
 const root = path.resolve(__dirname, "../../..");
 const pageTsx = fs.readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
+// The home page is split into page.tsx plus client components under
+// src/components/home/ (hero demo, install picker, privacy switch, ...).
+const homeComponentsDir = path.join(root, "src/components/home");
+const homeComponentsTsx = fs
+  .readdirSync(homeComponentsDir)
+  .filter((file) => file.endsWith(".tsx"))
+  .map((file) => fs.readFileSync(path.join(homeComponentsDir, file), "utf8"))
+  .join("\n");
+const homeTsx = `${pageTsx}\n${homeComponentsTsx}`;
 const terminalTsx = fs.readFileSync(
   path.join(root, "src/components/terminal-block.tsx"),
   "utf8",
@@ -27,7 +36,7 @@ const globalsCss = fs.readFileSync(
   path.join(root, "src/styles/globals.css"),
   "utf8",
 );
-const homeSource = `${pageTsx}\n${terminalTsx}\n${chromeTsx}`;
+const homeSource = `${homeTsx}\n${terminalTsx}\n${chromeTsx}`;
 
 const CHROME =
   process.env.CHROME_PATH ||
@@ -57,17 +66,17 @@ describe("marketing home layout guards (shipped source)", () => {
   });
 
   it("hero uses solid display type (no gradient text slop)", () => {
-    expect(pageTsx).not.toMatch(/bg-clip-text/);
-    expect(pageTsx).not.toMatch(/bg-gradient-to-r from-primary via-teal/);
+    expect(homeTsx).not.toMatch(/bg-clip-text/);
+    expect(homeTsx).not.toMatch(/bg-gradient-to-r from-primary via-teal/);
     expect(pageTsx).toMatch(/font-display/);
-    expect(pageTsx).toMatch(/TerminalBlock|terminal-panel/);
+    expect(homeTsx).toMatch(/TerminalBlock|terminal-panel/);
   });
 
   it("uses the Voca family paper workbench tokens", () => {
     expect(globalsCss).toMatch(/--paper:\s*#f4f1e8/);
     expect(globalsCss).toMatch(/--brand:\s*#0f6b57/);
     expect(globalsCss).not.toMatch(/linear-gradient|radial-gradient|conic-gradient/);
-    expect(pageTsx).not.toMatch(/linear-gradient|radial-gradient|conic-gradient/);
+    expect(homeTsx).not.toMatch(/linear-gradient|radial-gradient|conic-gradient/);
   });
 });
 
