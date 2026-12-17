@@ -1404,17 +1404,19 @@ def main():
         speech_engine.register_action_callback(action_callback_wrapper)
         speech_engine.register_state_callback(on_state_change)
 
-        # Initialize and start the system tray indicator
-        indicator = tray_indicator.TrayIndicator(
-            speech_engine=speech_engine,
-            text_injector=text_system,
-            transcription_history=transcription_history,
-            on_quit=_shutdown_post_processing,
-            dictation_pad=dictation_pad,
-        )
+        # Tray construction enables shortcuts. Release the streamless handle
+        # on every exit from GTK, including a failed tray initialization.
+        with speech_engine.keep_audio_ready():
+            indicator = tray_indicator.TrayIndicator(
+                speech_engine=speech_engine,
+                text_injector=text_system,
+                transcription_history=transcription_history,
+                on_quit=_shutdown_post_processing,
+                dictation_pad=dictation_pad,
+            )
 
-        # Start the GTK main loop
-        indicator.run()
+            # Start the GTK main loop
+            indicator.run()
 
     except Exception as e:
         logger.error(f"Failed to initialize Vocalinux: {e}")

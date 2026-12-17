@@ -219,6 +219,7 @@ def _terminate_pyaudio_bounded(
     timeout: Optional[float] = None,
     *,
     raise_on_error: bool = False,
+    on_timeout: Optional[Callable[[threading.Thread], None]] = None,
 ) -> bool:
     """Terminate a PyAudio instance with a deadline, abandoning a wedged instance.
 
@@ -235,10 +236,11 @@ def _terminate_pyaudio_bounded(
         raise_on_error: When ``True``, re-raise any exception raised by
             ``audio.terminate()`` on the calling thread instead of logging it.
             Timeouts still log a warning and return ``False`` without raising.
+        on_timeout: Record the still-running worker before returning to the caller.
 
     Returns:
         ``True`` if ``terminate()`` finished within the deadline (or was a
-        no-op), ``False`` if it timed out and was abandoned.
+        no-op), ``False`` if it failed or timed out and was abandoned.
     """
     terminate = getattr(audio, "terminate", None)
     if not callable(terminate):
@@ -261,6 +263,8 @@ def _terminate_pyaudio_bounded(
     waiter.start()
     waiter.join(deadline)
     if waiter.is_alive():
+        if on_timeout is not None:
+            on_timeout(waiter)
         logger.warning(
             "PyAudio.terminate did not finish within %gs; abandoning the wedged instance",
             deadline,
@@ -271,7 +275,144 @@ def _terminate_pyaudio_bounded(
         if raise_on_error:
             raise error[0]
         logger.warning("Error terminating PyAudio: %s", error[0])
+        return False
     return True
+
+
+class _PortAudioRuntime:
+    """Keep the process-wide PortAudio device list warm without owning a stream.
+
+    Only the tray app opts in. Sessions, device enumeration and mic tests each
+    own a separate PyAudio instance. Serialize initialization and termination,
+    never stream I/O, so a refresh can let the native reference count reach zero.
+    """
+
+    def __init__(self) -> None:
+        # Serialize native operations, but never make disabling the keeper wait
+        # for a native call. Only start() can re-enable it, under both locks.
+        self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._enabled = False
+        self._keeper: Any = None
+        self._active_handles: set[int] = set()
+        self._terminating: list[threading.Thread] = []
+
+    def _is_enabled(self) -> bool:
+        with self._state_lock:
+            return self._enabled
+
+    @staticmethod
+    def _initialize() -> Any:
+        import pyaudio
+
+        return pyaudio.PyAudio()
+
+    def _terminate(self, audio: Any, *, raise_on_error: bool = False) -> bool:
+        return _terminate_pyaudio_bounded(
+            audio, raise_on_error=raise_on_error, on_timeout=self._terminating.append
+        )
+
+    def _warm(self) -> None:
+        # An active session still pins the old device list. After invalidation
+        # wait for all such sessions to close before keeping a new snapshot.
+        with self._state_lock:
+            if not self._enabled or self._keeper is not None or self._active_handles:
+                return
+        # A wedged terminate must never prevent the next dictation. Defer
+        # only the optional keeper until all abandoned workers have exited.
+        self._terminating = [worker for worker in self._terminating if worker.is_alive()]
+        if self._terminating:
+            return
+        try:
+            keeper = self._initialize()
+        except Exception as exc:
+            logger.warning("Could not keep PortAudio initialized: %s", exc)
+            return
+
+        with self._state_lock:
+            if self._enabled:
+                self._keeper = keeper
+                return
+        # stop() won the race while the native device probe was running.
+        self._terminate(keeper)
+
+    def _drop(self) -> None:
+        with self._state_lock:
+            keeper, self._keeper = self._keeper, None
+        if keeper is not None:
+            self._terminate(keeper)
+
+    def start(self) -> None:
+        """Pay the cold device probe once, before shortcuts become active."""
+        with self._lock:
+            with self._state_lock:
+                self._enabled = True
+            self._warm()
+
+    def stop(self) -> None:
+        """Release the streamless handle before Python starts finalizing threads."""
+        with self._state_lock:
+            self._enabled = False
+            if self._keeper is None:
+                return
+        # A session opening or closing will drop the keeper on its way out
+        # if it holds the native lock past our shutdown deadline.
+        if not self._lock.acquire(timeout=_PYAUDIO_TERMINATE_SECONDS):
+            logger.warning("PortAudio is busy during shutdown, deferring keepalive cleanup")
+            return
+        try:
+            if not self._is_enabled():
+                self._drop()
+        finally:
+            self._lock.release()
+
+    def missing_device(self, device_index: Optional[int], device_name: str) -> bool:
+        """Check the keeper's snapshot before a new session pins the device list."""
+        if is_pulse_device_index(device_index):
+            return False
+        with self._lock:
+            return (
+                self._keeper is not None and _find_device_index(self._keeper, device_name) is None
+            )
+
+    def refresh(self) -> None:
+        """Re-probe changed devices when idle, or defer until the next session."""
+        with self._lock:
+            self._drop()
+            self._warm()
+
+    def invalidate(self) -> None:
+        """Let a failing backend shut down as soon as the last session closes."""
+        with self._lock:
+            self._drop()
+
+    def new_instance(self) -> Any:
+        """Create a caller-owned handle and re-arm after a previous failure."""
+        with self._lock:
+            try:
+                audio = self._initialize()
+                if self._is_enabled():
+                    self._warm()
+                    self._active_handles.add(id(audio))
+                return audio
+            finally:
+                if not self._is_enabled():
+                    self._drop()
+
+    def terminate(self, audio: Any, *, raise_on_error: bool = False) -> bool:
+        """Bound session teardown and discard the keeper on backend failure."""
+        with self._lock:
+            self._active_handles.discard(id(audio))
+            success = False
+            try:
+                success = self._terminate(audio, raise_on_error=raise_on_error)
+                return success
+            finally:
+                if not success or not self._is_enabled():
+                    self._drop()
+
+
+portaudio = _PortAudioRuntime()
 
 
 def _get_device_info_safe(audio: Any, device_index: Optional[int] = None) -> dict:
@@ -301,9 +442,8 @@ def get_audio_input_devices(pulse_sources: Optional[list[PulseSource]] = None) -
     devices = []
     audio: Any = None
     try:
-        import pyaudio
-
-        audio = pyaudio.PyAudio()
+        portaudio.refresh()
+        audio = portaudio.new_instance()
 
         default_input_device = None
         try:
@@ -332,7 +472,7 @@ def get_audio_input_devices(pulse_sources: Optional[list[PulseSource]] = None) -
         logger.error(f"Error enumerating audio devices: {e}")
     finally:
         if audio is not None:
-            _terminate_pyaudio_bounded(audio)
+            portaudio.terminate(audio)
 
     # PipeWire sinks exposed as system-audio sources. Indices count down from
     # PIPEWIRE_INDEX_BASE so they can never collide with a PortAudio index.
@@ -388,6 +528,23 @@ def _resolve_pulse_selection(
     return True, source
 
 
+def _find_device_index(audio: Any, device_name: str) -> Optional[int]:
+    """Look up an exact name without silently substituting a fallback device."""
+    try:
+        device_count = int(audio.get_device_count())
+    except (IOError, OSError, TypeError, ValueError, AttributeError):
+        return None
+
+    for i in range(device_count):
+        try:
+            info = audio.get_device_info_by_index(i)
+        except (IOError, OSError, TypeError, ValueError, AttributeError):
+            continue
+        if isinstance(info, dict) and info.get("name", "") == device_name:
+            return i
+    return None
+
+
 def _resolve_device_by_name(
     audio: Any, device_name: Optional[str], fallback_index: Optional[int] = None
 ) -> Optional[int]:
@@ -399,19 +556,9 @@ def _resolve_device_by_name(
     if not device_name:
         return _resolve_valid_input_device(audio, fallback_index)
 
-    try:
-        device_count = int(audio.get_device_count())
-    except (IOError, OSError, TypeError, ValueError, AttributeError):
-        return _resolve_valid_input_device(audio, fallback_index)
-
-    # ponytail: just find the index by name, delegate validation to _resolve_valid_input_device
-    for i in range(device_count):
-        try:
-            info = audio.get_device_info_by_index(i)
-        except (IOError, OSError, TypeError, ValueError, AttributeError):
-            continue
-        if isinstance(info, dict) and info.get("name", "") == device_name:
-            return _resolve_valid_input_device(audio, i)
+    index = _find_device_index(audio, device_name)
+    if index is not None:
+        return _resolve_valid_input_device(audio, index)
 
     logger.warning(
         f"Audio device '{device_name}' not found, falling back to index {fallback_index}"
@@ -880,7 +1027,7 @@ def test_audio_input(
         CHUNK = 1024
         FORMAT = pyaudio.paInt16
 
-        audio = pyaudio.PyAudio()
+        audio = portaudio.new_instance()
 
         # Keep valid host defaults implicit; the shared resolver only pins
         # a sound-server PCM when ALSA silently substituted hardware.
@@ -964,7 +1111,7 @@ def test_audio_input(
         _safe_close_stream(stream)
         if audio is not None:
             try:
-                if not _terminate_pyaudio_bounded(audio, raise_on_error=True):
+                if not portaudio.terminate(audio, raise_on_error=True):
                     result["success"] = False
                     if result["error"] is None:
                         result["error"] = "Timed out closing audio test"
@@ -1029,7 +1176,7 @@ class PortAudioCaptureSource:
         FORMAT = pyaudio.paInt16
 
         if audio is None:
-            audio = pyaudio.PyAudio()
+            audio = portaudio.new_instance()
         self.audio = audio
 
         # Resolve the input device by name first (indices can shift between
@@ -1271,4 +1418,4 @@ class PortAudioCaptureSource:
         self.audio = None
         self.downmix_channel = None
         if audio is not None:
-            _terminate_pyaudio_bounded(audio)
+            portaudio.terminate(audio)
