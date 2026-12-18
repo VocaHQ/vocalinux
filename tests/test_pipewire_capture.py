@@ -582,6 +582,18 @@ class TestPipeWireCaptureSource(unittest.TestCase):
 
         assert self._open_with_help(runner)[:2] == ["pw-record", "--raw"]
 
+    def test_open_assumes_raw_when_probe_cannot_run_or_decode(self) -> None:
+        for exc in (
+            PermissionError(13, "Permission denied"),
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+
+                def runner(args: List[str], exc: Exception = exc) -> Tuple[int, str, str]:
+                    raise exc
+
+                assert self._open_with_help(runner)[:2] == ["pw-record", "--raw"]
+
     def test_raw_probe_runs_once_per_source(self) -> None:
         probes: List[List[str]] = []
 
