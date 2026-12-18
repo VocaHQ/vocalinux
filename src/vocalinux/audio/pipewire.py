@@ -5,8 +5,9 @@ sink's monitor (everything playing through it) is unreachable through the
 microphone path. ``pw-record`` is the native PipeWire recorder: pointed at an
 ``Audio/Sink`` node it captures that sink's monitor, and PipeWire converts to
 the requested format in the graph, so no PortAudio-style format negotiation is
-needed. With ``--raw`` and ``-`` it streams raw s16 PCM on stdout, which this
-module wraps in the same ``read``/``stop_stream``/``close`` shape the capture
+needed. With ``-`` it streams raw s16 PCM on stdout (PipeWire 1.3.81+ needs
+``--raw`` for that, older releases reject the option), which this module
+wraps in the same ``read``/``stop_stream``/``close`` shape the capture
 loop uses for PortAudio streams.
 
 Sources are enumerated with ``pw-dump`` (one JSON document describing every
@@ -504,9 +505,9 @@ def resolve_pipewire_source(
 
 
 class PipeWireCaptureSource:
-    """``CaptureSource`` over a PipeWire sink monitor via ``pw-record --raw``.
+    """``CaptureSource`` over a PipeWire sink monitor via ``pw-record``.
 
-    ``pw-record --raw`` emits raw s16 PCM on stdout at the rate/channels the
+    ``pw-record ... -`` emits raw s16 PCM on stdout at the rate/channels the
     dictation loop already expects (mono 16 kHz by default), so no downmixing
     or resampling is needed. ``read_chunk`` raises ``IOError`` when the
     process dies — the same class of event as a PortAudio device loss, so the
@@ -536,6 +537,7 @@ class PipeWireCaptureSource:
         channels: int = 1,
         popen: Optional[Popen] = None,
         which: Optional[Which] = None,
+        runner: Optional[CommandRunner] = None,
     ) -> None:
         self.device_index = device_index
         self.device_name = device_name
@@ -548,6 +550,26 @@ class PipeWireCaptureSource:
         self.source: Optional[PipeWireSource] = None
         self._popen: Popen = popen or subprocess.Popen
         self._which = which or shutil.which
+        self._runner = runner or _run_host_command
+        self._raw_flag: Optional[List[str]] = None
+
+    def _pw_record_raw_flag(self) -> List[str]:
+        """``["--raw"]`` when this ``pw-record`` needs it for headerless PCM on ``-``.
+
+        From PipeWire 1.3.81, ``-`` uses libsndfile unless ``--raw`` is given, so raw
+        PCM output requires that option. Older releases (1.0.x in Ubuntu 24.04, 0.3.x
+        in Debian 12) already write raw PCM there and exit on the unknown option.
+        Probed once per instance.
+        """
+        if self._raw_flag is None:
+            try:
+                _code, out, err = self._runner(["pw-record", "--help"])
+                supported = "--raw" in out + err
+            except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
+                logger.debug("Could not probe pw-record options, assuming --raw: %s", exc)
+                supported = True
+            self._raw_flag = ["--raw"] if supported else []
+        return self._raw_flag
 
     def open(self, audio: Any = None) -> None:
         """Resolve the PipeWire source and spawn ``pw-record``.
@@ -572,7 +594,7 @@ class PipeWireCaptureSource:
         self.stream = self._popen(
             [
                 "pw-record",
-                "--raw",
+                *self._pw_record_raw_flag(),
                 "--format",
                 "s16",
                 "--rate",

@@ -12,6 +12,8 @@ import unittest
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from vocalinux.audio.pipewire import (
     PIPEWIRE_INDEX_BASE,
     SYSTEM_AUDIO_PREFIX,
@@ -129,6 +131,19 @@ def _popen_factory(
         return process
 
     return _fake_popen
+
+
+#: ``pw-record --help`` lines around the option PipeWire 1.3.81 added.
+_HELP_WITH_RAW = "  -a, --raw    RAW mode\n  -M, --force-midi\n"
+_HELP_WITHOUT_RAW = "      --format    Sample format (req. for rec) (default s16)\n"
+
+
+@pytest.fixture(autouse=True)
+def _no_host_pw_record_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the ``--raw`` probe off the host: answer as a current pw-record."""
+    monkeypatch.setattr(
+        "vocalinux.audio.pipewire._run_host_command", lambda args: (0, _HELP_WITH_RAW, "")
+    )
 
 
 def _make_manager(**kw: Any) -> SpeechRecognitionManager:
@@ -530,6 +545,62 @@ class TestPipeWireCaptureSource(unittest.TestCase):
         assert kwargs["stdout"] is not None
         assert "env" in kwargs  # host binaries get the de-bundled environment
         assert capture.stream is process
+
+    def _open_with_help(self, runner: Callable[[List[str]], Tuple[int, str, str]]) -> List[str]:
+        calls: List[Tuple[List[str], Dict[str, Any]]] = []
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=_source()):
+            capture = PipeWireCaptureSource(
+                device_index=PIPEWIRE_INDEX_BASE,
+                popen=_popen_factory(_FakeProcess(), calls),
+                which=lambda n: "/usr/bin/pw-record",
+                runner=runner,
+            )
+            capture.open()
+        return calls[0][0]
+
+    def test_open_omits_raw_for_pw_record_without_it(self) -> None:
+        # PipeWire < 1.3.81 (Ubuntu 24.04: 1.0.5) rejects --raw; "-" is raw PCM there.
+        probes: List[List[str]] = []
+
+        def runner(args: List[str]) -> Tuple[int, str, str]:
+            probes.append(args)
+            return 0, _HELP_WITHOUT_RAW, ""
+
+        args = self._open_with_help(runner)
+        assert probes == [["pw-record", "--help"]]
+        assert "--raw" not in args
+        assert args[:2] == ["pw-record", "--format"]
+        assert args[-1] == "-"
+
+    def test_open_keeps_raw_when_help_goes_to_stderr(self) -> None:
+        args = self._open_with_help(lambda a: (1, "", _HELP_WITH_RAW))
+        assert args[:2] == ["pw-record", "--raw"]
+
+    def test_open_assumes_raw_when_probe_fails(self) -> None:
+        def runner(args: List[str]) -> Tuple[int, str, str]:
+            raise subprocess.TimeoutExpired(args, 3.0)
+
+        assert self._open_with_help(runner)[:2] == ["pw-record", "--raw"]
+
+    def test_raw_probe_runs_once_per_source(self) -> None:
+        probes: List[List[str]] = []
+
+        def runner(args: List[str]) -> Tuple[int, str, str]:
+            probes.append(args)
+            return 0, _HELP_WITHOUT_RAW, ""
+
+        calls: List[Tuple[List[str], Dict[str, Any]]] = []
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=_source()):
+            capture = PipeWireCaptureSource(
+                device_index=PIPEWIRE_INDEX_BASE,
+                popen=lambda args, **kw: calls.append((args, kw)) or _FakeProcess(),
+                which=lambda n: "x",
+                runner=runner,
+            )
+            capture.open()
+            assert capture.reopen(None) is True
+        assert len(probes) == 1
+        assert len(calls) == 2 and all("--raw" not in args for args, _ in calls)
 
     def test_open_requires_pw_record(self) -> None:
         capture = PipeWireCaptureSource(device_index=PIPEWIRE_INDEX_BASE, which=lambda name: None)
