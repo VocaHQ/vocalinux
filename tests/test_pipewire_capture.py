@@ -526,6 +526,8 @@ class TestPipeWireCaptureSource(unittest.TestCase):
         assert args[:2] == ["pw-record", "--raw"]
         assert "--target" in args
         assert args[args.index("--target") + 1] == "alsa_output.dac"
+        # The sink's monitor, not the default microphone.
+        assert args[args.index("-P") + 1] == "{ stream.capture.sink=true }"
         assert args[-1] == "-"  # raw PCM on stdout
         assert kwargs["stdout"] is not None
         assert "env" in kwargs  # host binaries get the de-bundled environment
