@@ -526,10 +526,30 @@ class TestPipeWireCaptureSource(unittest.TestCase):
         assert args[:2] == ["pw-record", "--raw"]
         assert "--target" in args
         assert args[args.index("--target") + 1] == "alsa_output.dac"
+        # The sink's monitor, not the default microphone; no relink when the sink vanishes.
+        assert args.count("-P") == 1
+        props = args[args.index("-P") + 1]
+        assert props.startswith("{") and props.endswith("}")
+        tokens = props[1:-1].split()  # whole keys: "xstream.capture.sink" must not pass
+        for prop in ("stream.capture.sink", "node.dont-fallback", "node.dont-reconnect"):
+            assert f"{prop}=true" in tokens
         assert args[-1] == "-"  # raw PCM on stdout
         assert kwargs["stdout"] is not None
         assert "env" in kwargs  # host binaries get the de-bundled environment
         assert capture.stream is process
+        assert capture.source is not None and capture.source.node_name == "alsa_output.dac"
+
+    def test_open_twice_spawns_one_recorder(self) -> None:
+        calls: List[Tuple[List[str], Dict[str, Any]]] = []
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=_source()):
+            capture = PipeWireCaptureSource(
+                device_index=PIPEWIRE_INDEX_BASE,
+                popen=_popen_factory(_FakeProcess(), calls),
+                which=lambda n: "x",
+            )
+            capture.open()
+            capture.open()
+        assert len(calls) == 1
 
     def test_open_requires_pw_record(self) -> None:
         capture = PipeWireCaptureSource(device_index=PIPEWIRE_INDEX_BASE, which=lambda name: None)
@@ -586,6 +606,44 @@ class TestPipeWireCaptureSource(unittest.TestCase):
         with self.assertRaises(IOError) as ctx:
             capture.read_chunk()
         assert "exit status" in str(ctx.exception)
+
+    def test_vanished_target_fails_instead_of_switching_source(self) -> None:
+        # With node.dont-fallback/dont-reconnect pw-record exits ("defined target not
+        # found") when its sink disappears; the read must fail and the reconnect must
+        # not spawn a recorder for some other source.
+        process = _FakeProcess(b"\x01\x02" * 1024, exit_code=1)
+        calls: List[Tuple[List[str], Dict[str, Any]]] = []
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=_source()):
+            capture = PipeWireCaptureSource(
+                device_index=PIPEWIRE_INDEX_BASE,
+                popen=_popen_factory(process, calls),
+                which=lambda n: "x",
+            )
+            capture.open()
+        assert capture.read_chunk() == b"\x01\x02" * 1024
+        with self.assertRaises(IOError) as ctx:
+            capture.read_chunk()
+        # Reported at EOF as an exit, not after the stall timeout as a wedged stream.
+        assert "stopped streaming (exit status 1)" in str(ctx.exception)
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=None):
+            assert capture.reopen(None) is False
+        assert isinstance(capture.last_error, IOError)
+        assert len(calls) == 1
+        assert capture.stream is None
+
+    def test_successful_reopen_clears_previous_error(self) -> None:
+        # recover() reads last_error after a reconnect; a stale error from an
+        # earlier failed attempt must not outlive a successful one.
+        with patch("vocalinux.audio.pipewire.resolve_pipewire_source", return_value=_source()):
+            capture = PipeWireCaptureSource(
+                device_index=PIPEWIRE_INDEX_BASE,
+                popen=_popen_factory(_FakeProcess(), []),
+                which=lambda n: "x",
+            )
+            capture.last_error = IOError("earlier failure")
+            assert capture.reopen(None) is True
+        assert capture.last_error is None
+        assert capture.stream is not None
 
     def test_read_chunk_raises_when_stream_stalls(self) -> None:
         # A wedged pw-record that stays alive but emits nothing must not

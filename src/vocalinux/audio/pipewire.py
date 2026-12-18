@@ -3,7 +3,11 @@
 PortAudio enumerates ALSA and PulseAudio devices, not PipeWire nodes, so a
 sink's monitor (everything playing through it) is unreachable through the
 microphone path. ``pw-record`` is the native PipeWire recorder: pointed at an
-``Audio/Sink`` node it captures that sink's monitor, and PipeWire converts to
+``Audio/Sink`` node with ``stream.capture.sink=true`` it captures that sink's
+monitor (without the property the session manager skips a sink target and
+links the default microphone instead). ``node.dont-fallback`` and
+``node.dont-reconnect`` make a vanished sink end the recording instead of
+silently moving it to another sink. PipeWire converts to
 the requested format in the graph, so no PortAudio-style format negotiation is
 needed. With ``--raw`` and ``-`` it streams raw s16 PCM on stdout, which this
 module wraps in the same ``read``/``stop_stream``/``close`` shape the capture
@@ -581,6 +585,11 @@ class PipeWireCaptureSource:
                 str(self.channels),
                 "--target",
                 source.node_name,
+                # capture.sink: without it WirePlumber ignores a sink target and records
+                # the default mic. dont-fallback/dont-reconnect: when the sink vanishes
+                # pw-record exits (read_chunk raises) instead of moving to another sink.
+                "-P",
+                "{ stream.capture.sink=true node.dont-fallback=true node.dont-reconnect=true }",
                 "-",
             ],
             stdout=subprocess.PIPE,
