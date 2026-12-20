@@ -700,168 +700,6 @@ def restore_xkb_layout(layout: str, variant: str = "", option: str = "") -> bool
     return False
 
 
-def _x11_display_available() -> bool:
-    """True when an X11 display is advertised (XWayland or native X)."""
-    display = os.environ.get("DISPLAY")
-    return bool(display and display.strip())
-
-
-def _get_gnome_xkb_keymap() -> Optional[tuple[list, list, list]]:
-    """Return GNOME's complete XKB map as (layouts, variants, options).
-
-    Layouts and variants come from every ``xkb`` entry in GNOME's ``sources``
-    list, kept in list order — that is also the XKB group order Mutter
-    signals to XWayland on an input-source switch. Options come from the
-    ``xkb-options`` key (e.g. ``grp:alt_shift_toggle``).
-    """
-    if not _is_gnome_session():
-        return None
-
-    sources = _read_gnome_input_sources_key("sources")
-    if not sources:
-        return None
-
-    layouts: list = []
-    variants: list = []
-    for source in sources:
-        if not isinstance(source, (list, tuple)) or len(source) != 2:
-            continue
-        source_type, source_id = source
-        if source_type != "xkb" or not isinstance(source_id, str) or not source_id:
-            continue
-        layout, _, variant = source_id.partition("+")
-        if layout:
-            layouts.append(layout)
-            variants.append(variant)
-
-    if not layouts:
-        return None
-
-    # The repair write clears XKB options with 'setxkbmap -option ""' before
-    # re-adding them, so a failed options read must not look like an empty
-    # list — it would drop the live XWayland options it could not see.
-    options_list = _read_gnome_input_sources_key("xkb-options")
-    if options_list is None:
-        logger.debug("GNOME xkb-options unreadable; not syncing the XWayland map")
-        return None
-    options = [option for option in options_list if isinstance(option, str) and option]
-    return layouts, variants, options
-
-
-def _query_xserver_xkb_rules() -> Optional[tuple[str, str, str]]:
-    """Return (layout, variant, options) of the X server's current keymap.
-
-    Unlike ``get_current_xkb_layout`` this queries regardless of session
-    type: on Wayland it reads the XWayland map, which is what we repair.
-    """
-    try:
-        result = subprocess.run(
-            ["setxkbmap", "-query"], capture_output=True, text=True, timeout=2, env=host_env()
-        )
-    except (subprocess.SubprocessError, OSError) as e:
-        logger.debug(f"Could not query the X server XKB rules: {e}")
-        return None
-    if result.returncode != 0:
-        return None
-
-    layout, variant, options = "", "", ""
-    for line in result.stdout.splitlines():
-        key, sep, value = line.partition(":")
-        if not sep:
-            continue
-        if key.strip() == "layout":
-            layout = value.strip()
-        elif key.strip() == "variant":
-            variant = value.strip()
-        elif key.strip() == "options":
-            options = value.strip()
-    return layout, variant, options
-
-
-def _xkb_list(value: str) -> list:
-    """Split a setxkbmap comma list into non-empty entries."""
-    return [part for part in value.split(",") if part]
-
-
-def sync_xwayland_layout_from_gnome() -> bool:
-    """Restore GNOME's complete XKB keymap on XWayland after scoped inject.
-
-    On GNOME Wayland, Mutter hands XWayland one keymap holding every
-    configured layout as a group plus all ``xkb-options``; input-source
-    switches only move the active group inside it. The Vocalinux engine
-    round-trip (``ibus engine xkb:*`` applies a single-layout map) — and any
-    plain ``setxkbmap -layout X`` — leaves XWayland with a one-group map:
-    XKB group toggles like ``grp:alt_shift_toggle`` have no second group to
-    reach, and Mutter's group-index updates address a group that no longer
-    exists, so X11 clients lose both Alt+Shift and Super+Space switching
-    until relogin while native Wayland apps keep working (#848).
-
-    To repair that — and keep the #738 guarantee that XWayland follows the
-    live GNOME source after the engine round-trip — write the *full* GNOME
-    configuration: every ``xkb`` source in ``sources`` order plus all
-    ``xkb-options``. The write only happens when the live rules differ;
-    rewriting an already-correct map would reset the active group to the
-    first layout. After a repair write the active group starts at the first
-    source until Mutter's next group event, which any keypress or focus
-    change produces.
-
-    Non-GNOME sessions and native Wayland sessions with no X DISPLAY are
-    left alone — a gsettings schema copied onto another desktop can hold
-    stale sources that do not describe that desktop's keymap.
-    """
-    if not _is_wayland_session():
-        return False
-    if not _x11_display_available():
-        logger.debug("No X DISPLAY; skipping XWayland layout sync (see #738)")
-        return False
-
-    keymap = _get_gnome_xkb_keymap()
-    if not keymap:
-        return False
-    layouts, variants, options = keymap
-
-    current = _query_xserver_xkb_rules()
-    if current is not None:
-        cur_layout, cur_variant, cur_options = current
-        cur_variants = cur_variant.split(",") if cur_variant else []
-        cur_variants += [""] * (len(layouts) - len(cur_variants))
-        if (
-            _xkb_list(cur_layout) == layouts
-            and cur_variants[: len(layouts)] == variants
-            and sorted(_xkb_list(cur_options)) == sorted(options)
-        ):
-            logger.debug("XWayland already has GNOME's complete XKB map; not rewriting it")
-            return True
-
-    # Clear inherited XKB options first: setxkbmap otherwise merges new
-    # options into whatever the server already had.
-    cmd = ["setxkbmap", "-option", ""]
-    for option in options:
-        cmd.extend(["-option", option])
-    cmd.extend(["-layout", ",".join(layouts)])
-    if any(variants):
-        cmd.extend(["-variant", ",".join(variants)])
-
-    try:
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            env=host_env(),
-        )
-        if result.returncode == 0:
-            logger.debug(
-                f"Synced XWayland keymap to GNOME XKB sources "
-                f"({','.join(layouts)}, options: {','.join(options)}) (see #738, #848)"
-            )
-            return True
-        logger.debug(f"setxkbmap failed while syncing XWayland: {result.stderr}")
-    except (subprocess.SubprocessError, FileNotFoundError, OSError) as e:
-        logger.debug(f"Could not sync XWayland layout: {e}")
-    return False
-
-
 def _invoke_parent_destroy(parent_destroy: Callable[[], None], instance: object) -> None:
     """Call the parent engine destroy, working around PyGObject's GType binding.
 
@@ -936,31 +774,22 @@ def _ibus_ensure_client_focus(
 
 
 def switch_engine(engine_name: str) -> bool:
-    """Switch to the specified IBus engine."""
+    """Switch to the specified IBus engine.
+
+    Goes through the IBus bus, not the ``ibus engine`` CLI: the CLI also runs
+    ``setxkbmap -layout <engine layout>``, which on GNOME Wayland replaces
+    XWayland's multi-group keymap with that one layout, so X11 apps can no
+    longer reach the other input sources (#848).
+    """
     import time
 
-    try:
-        import subprocess
-
-        subprocess.run(
-            ["ibus", "engine", engine_name],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env=host_env(),
-        )
-        # ibus engine command may return non-zero even on success
-        # So we verify by checking the current engine
-        time.sleep(0.2)
-        current = get_current_engine()
-        if current == engine_name:
-            return True
-        else:
-            logger.warning(f"Engine switch failed: expected {engine_name}, got {current}")
-            return False
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
-        logger.error(f"Failed to switch IBus engine: {e}")
-        return False
+    IBus.Bus().set_global_engine(engine_name)
+    time.sleep(0.2)
+    current = get_current_engine()
+    if current == engine_name:
+        return True
+    logger.warning(f"Engine switch failed: expected {engine_name}, got {current}")
+    return False
 
 
 def is_engine_process_running() -> bool:
@@ -1815,14 +1644,6 @@ class IBusTextInjector:
             layout, variant, option = captured_xkb
             if layout:
                 restore_xkb_layout(layout, variant, option)
-            else:
-                # Compositor is source of truth. Restore GNOME's full XKB
-                # configuration on XWayland so neither a mid-recording
-                # Super+Space (#738) nor a single-layout map left by the
-                # engine round-trip (#848) can strand X apps on a stale or
-                # incomplete keymap. Do not replay the empty capture and do
-                # not go through restore_xkb_layout.
-                sync_xwayland_layout_from_gnome()
 
         return False
 

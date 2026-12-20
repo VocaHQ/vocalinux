@@ -316,10 +316,11 @@ class TestGetCurrentEngine(unittest.TestCase):
 class TestSwitchEngine(unittest.TestCase):
     """Tests for switch_engine function."""
 
+    @patch("vocalinux.text_injection.ibus_engine.IBus")
     @patch("vocalinux.text_injection.ibus_engine.get_current_engine")
     @patch("time.sleep")
     @patch("subprocess.run")
-    def test_switch_engine_success(self, mock_run, mock_sleep, mock_get_engine):
+    def test_switch_engine_success(self, mock_run, mock_sleep, mock_get_engine, _mock_ibus):
         """Test successfully switching engines."""
         from vocalinux.text_injection.ibus_engine import switch_engine
 
@@ -327,10 +328,11 @@ class TestSwitchEngine(unittest.TestCase):
         result = switch_engine("vocalinux")
         self.assertTrue(result)
 
+    @patch("vocalinux.text_injection.ibus_engine.IBus")
     @patch("vocalinux.text_injection.ibus_engine.get_current_engine")
     @patch("time.sleep")
     @patch("subprocess.run")
-    def test_switch_engine_failure(self, mock_run, mock_sleep, mock_get_engine):
+    def test_switch_engine_failure(self, mock_run, mock_sleep, mock_get_engine, _mock_ibus):
         """Test when engine switch fails."""
         from vocalinux.text_injection.ibus_engine import switch_engine
 

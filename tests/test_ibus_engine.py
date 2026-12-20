@@ -583,38 +583,33 @@ class TestGetCurrentEngineGnomeFallback(unittest.TestCase):
 class TestSwitchEngine(unittest.TestCase):
     """Tests for switch_engine function."""
 
+    @patch("vocalinux.text_injection.ibus_engine.IBus")
     @patch("subprocess.run")
-    def test_switch_engine_success(self, mock_run):
-        """Test switching engine successfully."""
-        # First call: ibus engine <name> (switch)
-        # Second call: ibus engine (get current) - for verification
-        switch_result = MagicMock(returncode=0)
-        verify_result = MagicMock(returncode=0, stdout="vocalinux\n")
-        mock_run.side_effect = [switch_result, verify_result]
+    def test_switch_engine_success(self, mock_run, mock_ibus):
+        """The engine is set on the bus and the follow-up query confirms it."""
+        mock_run.return_value = MagicMock(returncode=0, stdout="vocalinux\n")
 
         from vocalinux.text_injection.ibus_engine import switch_engine
 
         result = switch_engine("vocalinux")
         self.assertTrue(result)
-        self.assertEqual(mock_run.call_count, 2)
+        mock_ibus.Bus.return_value.set_global_engine.assert_called_once_with("vocalinux")
 
+    @patch("vocalinux.text_injection.ibus_engine.IBus")
     @patch("subprocess.run")
-    def test_switch_engine_failure(self, mock_run):
-        """Test switching engine failure."""
-        # First call: ibus engine <name> (switch)
-        # Second call: ibus engine (get current) - returns different engine
-        switch_result = MagicMock(returncode=1)
-        verify_result = MagicMock(returncode=0, stdout="xkb:us::eng\n")
-        mock_run.side_effect = [switch_result, verify_result]
+    def test_switch_engine_failure(self, mock_run, mock_ibus):
+        """A different current engine after the switch reports failure."""
+        mock_run.return_value = MagicMock(returncode=0, stdout="xkb:us::eng\n")
 
         from vocalinux.text_injection.ibus_engine import switch_engine
 
         result = switch_engine("nonexistent")
         self.assertFalse(result)
 
+    @patch("vocalinux.text_injection.ibus_engine.IBus")
     @patch("subprocess.run")
-    def test_switch_engine_exception(self, mock_run):
-        """Test handling of subprocess exceptions."""
+    def test_switch_engine_query_error(self, mock_run, mock_ibus):
+        """A failing current-engine query reports failure."""
         import subprocess
 
         mock_run.side_effect = subprocess.SubprocessError("Failed")
@@ -702,7 +697,6 @@ class TestIBusTextInjector(unittest.TestCase):
     @patch("vocalinux.text_injection.ibus_engine.ensure_ibus_dir")
     @patch("vocalinux.text_injection.ibus_engine.SOCKET_PATH")
     @patch("vocalinux.text_injection.ibus_engine.is_engine_active", return_value=True)
-    @patch("vocalinux.text_injection.ibus_engine.sync_xwayland_layout_from_gnome")
     @patch(
         "vocalinux.text_injection.ibus_engine.get_current_xkb_layout",
         return_value=("", "", ""),
@@ -710,7 +704,6 @@ class TestIBusTextInjector(unittest.TestCase):
     def test_newline_only_text_reaches_engine_socket(
         self,
         mock_xkb: MagicMock,
-        mock_sync_xwayland: MagicMock,
         mock_active: MagicMock,
         mock_socket_path: MagicMock,
         mock_ensure_dir: MagicMock,
@@ -1262,7 +1255,6 @@ class TestIBusTextInjector(unittest.TestCase):
         self.assertTrue(injector.inject_text("hello"))
         mock_restore_xkb.assert_not_called()
 
-    @patch("vocalinux.text_injection.ibus_engine.sync_xwayland_layout_from_gnome")
     @patch("vocalinux.text_injection.ibus_engine.restore_xkb_layout")
     @patch(
         "vocalinux.text_injection.ibus_engine.get_current_xkb_layout",
@@ -1275,7 +1267,7 @@ class TestIBusTextInjector(unittest.TestCase):
     @patch("vocalinux.text_injection.ibus_engine.SOCKET_PATH")
     @patch("vocalinux.text_injection.ibus_engine.IBUS_AVAILABLE", True)
     @patch("vocalinux.text_injection.ibus_engine.ensure_ibus_dir")
-    def test_inject_text_syncs_xwayland_from_gnome_when_layout_empty(
+    def test_inject_text_writes_no_xkb_map_when_layout_empty(
         self,
         mock_ensure_dir,
         mock_socket_path,
@@ -1285,9 +1277,8 @@ class TestIBusTextInjector(unittest.TestCase):
         mock_get_current,
         mock_get_xkb,
         mock_restore_xkb,
-        mock_sync,
     ):
-        """Wayland/empty capture syncs XWayland from GNOME after engine restore (#738)."""
+        """Wayland/empty capture: the compositor owns the keymap, so nothing rewrites it."""
         from vocalinux.text_injection.ibus_engine import ENGINE_NAME, IBusTextInjector
 
         mock_socket_path.exists.return_value = True
@@ -1301,23 +1292,20 @@ class TestIBusTextInjector(unittest.TestCase):
         parent.attach_mock(mock_get_xkb, "get_xkb")
         parent.attach_mock(mock_switch, "switch")
         parent.attach_mock(mock_restore_xkb, "restore_xkb")
-        parent.attach_mock(mock_sync, "sync")
 
         injector = IBusTextInjector(auto_activate=False)
         self.assertTrue(injector.inject_text("hello"))
 
         mock_restore_xkb.assert_not_called()
-        mock_sync.assert_called_once_with()
         self.assertEqual(
             [call.args[0] for call in mock_switch.call_args_list],
             [ENGINE_NAME, "xkb:us::eng"],
         )
         self.assertEqual(
             [c[0] for c in parent.mock_calls],
-            ["get_xkb", "switch", "switch", "sync"],
+            ["get_xkb", "switch", "switch"],
         )
 
-    @patch("vocalinux.text_injection.ibus_engine.sync_xwayland_layout_from_gnome")
     @patch("vocalinux.text_injection.ibus_engine.restore_xkb_layout")
     @patch(
         "vocalinux.text_injection.ibus_engine.get_current_xkb_layout",
@@ -1330,7 +1318,7 @@ class TestIBusTextInjector(unittest.TestCase):
     @patch("vocalinux.text_injection.ibus_engine.SOCKET_PATH")
     @patch("vocalinux.text_injection.ibus_engine.IBUS_AVAILABLE", True)
     @patch("vocalinux.text_injection.ibus_engine.ensure_ibus_dir")
-    def test_inject_text_does_not_sync_xwayland_when_xkb_was_captured(
+    def test_inject_text_restores_captured_x11_layout(
         self,
         mock_ensure_dir,
         mock_socket_path,
@@ -1340,9 +1328,8 @@ class TestIBusTextInjector(unittest.TestCase):
         mock_get_current,
         mock_get_xkb,
         mock_restore_xkb,
-        mock_sync,
     ):
-        """X11 captured layouts still go through restore_xkb_layout, not the Wayland sync."""
+        """X11 captured layouts still go through restore_xkb_layout."""
         from vocalinux.text_injection.ibus_engine import IBusTextInjector
 
         mock_socket_path.exists.return_value = True
@@ -1355,7 +1342,6 @@ class TestIBusTextInjector(unittest.TestCase):
         injector = IBusTextInjector(auto_activate=False)
         self.assertTrue(injector.inject_text("ola"))
         mock_restore_xkb.assert_called_once_with("br", "", "")
-        mock_sync.assert_not_called()
 
     @patch("vocalinux.text_injection.ibus_engine.get_current_engine", return_value="xkb:de::deu")
     @patch("vocalinux.text_injection.ibus_engine.is_engine_active", return_value=False)
