@@ -11,6 +11,12 @@ const installDisplayCommand = `curl -fsSL \\
   https://raw.githubusercontent.com/VocaHQ/vocalinux/main/install.sh \\
   -o /tmp/vl.sh && \\
 bash /tmp/vl.sh --interactive`;
+const uninstallCommand =
+  "curl -fsSL https://raw.githubusercontent.com/VocaHQ/vocalinux/main/uninstall.sh -o /tmp/vul.sh && bash /tmp/vul.sh";
+const uninstallDisplayCommand = `curl -fsSL \\
+  https://raw.githubusercontent.com/VocaHQ/vocalinux/main/uninstall.sh \\
+  -o /tmp/vul.sh && \\
+bash /tmp/vul.sh`;
 
 const distroGuides = [
   {
@@ -227,6 +233,32 @@ export default function InstallGuidesPage() {
             className="font-semibold text-primary hover:underline"
           >
             speech engine comparison
+          </Link>
+          .
+        </p>
+      </section>
+
+      <section
+        className="subpage-panel mt-12 p-6 sm:p-8"
+        id="uninstall"
+        aria-labelledby="uninstall-title"
+      >
+        <h2 id="uninstall-title" className="mb-4">
+          Uninstall
+        </h2>
+        <TerminalBlock
+          command={uninstallCommand}
+          displayCommand={uninstallDisplayCommand}
+          label="uninstall.sh"
+        />
+        <p className="mt-4 text-sm text-muted-foreground">
+          Removes Vocalinux from your home directory: config, data, launchers,
+          desktop entry, and icons. Installed with Flatpak? See the{" "}
+          <Link
+            href="/flatpak/"
+            className="font-semibold text-primary hover:underline"
+          >
+            Flatpak guide
           </Link>
           .
         </p>

@@ -40,7 +40,8 @@ npm run test:viewport
 
 ## Layout map
 
-- Home: `src/app/page.tsx`
+- Home: `src/app/page.tsx`, with its animated sections in `src/components/home/` (hero demo, Hold. Speak. Done., install picker, privacy switch, ticker). Motion runs only on screen behind the shared Pause motion control; server markup and base CSS are the final frame for no-JS and reduced motion. Keep the home page under 600 words of main content (`src/app/__tests__/home-visual.test.tsx`)
+- Uninstall command: `/install/#uninstall`
 - Shared SEO shell: `src/components/seo-subpage-shell.tsx`
 - Tokens / utilities: `src/styles/globals.css`, `tailwind.config.ts`
 - Fonts: system display + body stacks in `src/styles/globals.css` (no remote webfonts)
