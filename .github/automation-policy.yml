@@ -1,0 +1,117 @@
+# Software factory policy for Vocalinux.
+#
+# This file is the security boundary for automated PR handling. The classifier
+# (.github/scripts/factory-classify.py) and the factory workflow
+# (.github/workflows/factory.yml) implement exactly what is declared here, and
+# changes to this file require code-owner review (see .github/CODEOWNERS).
+#
+# Modes:
+#   dry-run   Classifier labels/comments Dependabot PRs with a lane decision
+#             and merges nothing. The factory starts here.
+#   assisted  Green-lane PRs still need a maintainer approval; on approval the
+#             factory enables GitHub auto-merge so the merge queue merges them
+#             once every required check is green.
+#   auto      Green-lane PRs merge without a human approval, via a dedicated
+#             factory bot identity. Not enabled until dry-run/assisted soak
+#             data shows a month with no false-green decisions or reverts.
+#
+# Change `mode` only in a reviewed PR, one step at a time.
+version: 1
+mode: dry-run
+
+# Only machine-authored PRs are ever classified. Human/contributor PRs are
+# ignored by the factory and always get normal human review.
+trusted_authors:
+  - "dependabot[bot]"
+
+# Dependency releases must age before Dependabot even proposes them
+# (cooldown in dependabot.yml). The classifier does not re-check age; the
+# cooldown supplies it.
+cooldown_days: 7
+
+# Dependencies whose pins are deliberate (AGENTS.md: pywhispercpp is pinned in
+# install.sh as PYWHISPERCPP_VERSION and kept in sync with uv.lock; Dependabot
+# updating the requirements export alone breaks that sync). Any PR touching
+# them is red-lane: manual, deliberate bumps only.
+manual_dependencies:
+  - "pywhispercpp"
+
+lanes:
+  # Fully automatable once the mode is armed: pinned GitHub Actions bumps
+  # (diff may only touch workflow files Dependabot rewrites, files must be
+  # modified rather than added/removed, never a major bump) and pip lockfile
+  # bumps confined to the generated requirements exports and uv.lock.
+  #
+  # Known weakness, visible in dry-run data before this lane is ever armed:
+  # a pip PR that updates requirements/*.txt without uv.lock (or vice versa)
+  # drifts from the lock (PR #1105 failed the export check this way). The
+  # classifier cannot see lock/export consistency; the Lint Python
+  # "Exports match uv.lock" step in the required checks below is what blocks
+  # such a PR from merging in assisted mode. If dry-run shows drift is
+  # frequent, pip should drop to yellow until Dependabot produces complete
+  # lock+export bumps in one PR.
+  green:
+    ecosystems:
+      - github-actions
+      - pip
+    allowed_files:
+      github-actions:
+        - ".github/workflows/*.yml"
+        - ".github/workflows/*.yaml"
+      pip:
+        - "requirements/*.txt"
+        - "uv.lock"
+  # A human looks, then the factory may merge: everything else, including all
+  # npm bumps. web/ dependencies are not dev-only (Next.js and React are
+  # production dependencies of the marketing site), and a minor bump can
+  # break the static export or deploy in ways a version number does not
+  # show. A maintainer glance plus the website build check is cheap here.
+  yellow:
+    ecosystems:
+      - npm
+    default: true # anything unrecognised falls here, never to green
+  # Never automatic, always a deliberate human PR: application sources,
+  # tests, the installer and packaging surface (install.sh/install.d,
+  # scripts/, packaging/, snap/), the build inputs humans edit by hand
+  # (pyproject.toml, requirements/*.in, justfile), the release workflows,
+  # and the factory machinery itself.
+  red:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "install.sh"
+      - "uninstall.sh"
+      - "install.d/**"
+      - "scripts/**"
+      - "packaging/**"
+      - "snap/**"
+      - "pyproject.toml"
+      - "requirements/*.in"
+      - "justfile"
+      - ".github/automation-policy.yml"
+      - ".github/scripts/**"
+      - ".github/workflows/factory.yml"
+      - ".github/workflows/factory-post.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/flatpak.yml"
+      - ".github/workflows/nightly.yml"
+      - ".github/workflows/snap-backfill.yml"
+      - ".github/workflows/snap-promote.yml"
+      - ".github/CODEOWNERS"
+
+# Checks that must be green before any lane may merge (enforced by the
+# branch ruleset + native auto-merge/merge queue, recorded here so the
+# policy, the ruleset, and reviewers all read the same list).
+#
+# Today the "main" ruleset requires code-owner review but has no
+# required-status-checks rule at all, so nothing below is enforced yet;
+# adding that rule is proposed alongside this file. The names are the
+# unified-pipeline.yml job names (plus the factory self-test job, which
+# runs on every PR): Lint Python also runs the export/lock consistency
+# check, Test Python 3.11 is the floor-version test job, Build Website
+# gates web/ changes.
+required_checks:
+  - "Factory Classifier Tests"
+  - "🔍 Lint Python"
+  - "🧪 Test Python 3.11"
+  - "🌐 Build Website"

@@ -1,0 +1,122 @@
+name: Software Factory Post
+
+# Poster for the software factory: runs after the classifier workflow
+# (.github/workflows/factory.yml) completes, from the default branch, where
+# the token can write. GitHub makes GITHUB_TOKEN read-only on
+# Dependabot-triggered pull_request workflows, which is why posting lives
+# here instead of in the classifier job.
+#
+# Trust model (workflow_run inputs are untrusted):
+# - No checkout at all: no PR-head code runs in this job, ever.
+# - The only inputs are the classification artifact (lane + rendered
+#   comment) produced by the trusted base-branch classifier. The lane is
+#   validated against an allowlist before use; the comment body is treated
+#   as data for the API payload, never executed.
+# - The PR number comes from workflow_run metadata and is cross-checked
+#   against the triggering run's head SHA before anything is posted.
+# - The PR author must be dependabot[bot], verified via the API before any
+#   artifact is downloaded: same-repo human PRs also trigger the classifier
+#   workflow (its read-only tests job), and their runs must never be able to
+#   feed a forged decision to this write-capable poster.
+# - Same-repository runs only (Dependabot branches live in this repo).
+
+on:
+  # zizmor: ignore[dangerous-triggers]
+  # Justified: no checkout, lane allowlist-validated, head SHA cross-checked
+  # before posting; nothing from the triggering run is executed (see header).
+  workflow_run:
+    workflows: ["Software Factory"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  post:
+    name: Factory Decision Post
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Verify triggering PR is a Dependabot PR
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PR_NUMBER" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::No PR associated with this workflow run; skipping."
+            exit 0
+          fi
+          author="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .user.login)"
+          actual_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          if [ "$author" != "dependabot[bot]" ] || [ "$actual_sha" != "$HEAD_SHA" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::PR #${PR_NUMBER} is not the Dependabot PR at the triggering head SHA; skipping."
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Download lane decision
+        if: steps.verify.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: factory-decision
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post lane decision
+        if: steps.verify.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          lane="$(tr -d '[:space:]' < lane.txt)"
+          case "$lane" in
+            green|yellow|red) ;;
+            *) echo "::error::Refusing to post unrecognised lane: ${lane}"; exit 1 ;;
+          esac
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::warning::No PR associated with this workflow run; skipping post."
+            exit 0
+          fi
+          actual_sha="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha)"
+          if [ "$actual_sha" != "$HEAD_SHA" ]; then
+            echo "::warning::PR head ${actual_sha} does not match triggering run ${HEAD_SHA}; skipping post."
+            exit 0
+          fi
+          jq -Rs '{body: .}' decision.md > comment-payload.json
+          existing="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            --jq '[.[] | select(.body | contains("<!-- software-factory -->"))] | last | .id // empty')"
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${existing}" --input comment-payload.json > /dev/null
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" --input comment-payload.json > /dev/null
+          fi
+          gh label create "factory:green" --repo "$REPO" --color 0E8A16 \
+            --description "Software factory: automatable lane" --force
+          gh label create "factory:yellow" --repo "$REPO" --color FBCA04 \
+            --description "Software factory: maintainer approval required" --force
+          gh label create "factory:red" --repo "$REPO" --color B60205 \
+            --description "Software factory: manual PR only" --force
+          for candidate in green yellow red; do
+            if [ "$candidate" = "$lane" ]; then
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "factory:${candidate}"
+            else
+              gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "factory:${candidate}" || true
+            fi
+          done
