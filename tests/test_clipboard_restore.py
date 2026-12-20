@@ -972,18 +972,25 @@ class TestSensitivePasteCopy(unittest.TestCase):
     def test_wl_copy_gets_sensitive_flag_when_supported(self) -> None:
         obj = _make_injector()
         obj._wl_copy_sensitive_supported = True
-        self.assertEqual(self._wl_copy_cmd(obj, True), ["wl-copy", "--sensitive", "hello"])
+        self.assertEqual(self._wl_copy_cmd(obj, True), ["wl-copy", "--sensitive", "--", "hello"])
 
     def test_wl_copy_omits_flag_on_old_wl_clipboard(self) -> None:
         obj = _make_injector()
         obj._wl_copy_sensitive_supported = False
-        self.assertEqual(self._wl_copy_cmd(obj, True), ["wl-copy", "hello"])
+        self.assertEqual(self._wl_copy_cmd(obj, True), ["wl-copy", "--", "hello"])
 
     def test_wl_copy_omits_flag_when_not_sensitive(self) -> None:
         obj = _make_injector()
         with patch.object(obj, "_wl_copy_supports_sensitive") as probe:
-            self.assertEqual(self._wl_copy_cmd(obj, False), ["wl-copy", "hello"])
+            self.assertEqual(self._wl_copy_cmd(obj, False), ["wl-copy", "--", "hello"])
         probe.assert_not_called()
+
+    def test_wl_copy_passes_dash_text_as_text(self) -> None:
+        obj = _make_injector()
+        with patch("vocalinux.text_injection.text_injector.subprocess.run") as mock_run:
+            mock_run.return_value = MagicMock(returncode=0)
+            self.assertTrue(obj._run_clipboard_command("wl-copy", "- a note"))
+        self.assertEqual(mock_run.call_args[0][0], ["wl-copy", "--", "- a note"])
 
     def test_copy_to_clipboard_forwards_sensitive_to_each_tool(self) -> None:
         """A tool that declines falls through to the next with the same hint."""
