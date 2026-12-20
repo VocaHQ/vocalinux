@@ -1,0 +1,116 @@
+name: Software Factory
+
+# Software factory pilot for Dependabot PRs. Policy:
+# .github/automation-policy.yml. Classifier: .github/scripts/factory-classify.py.
+#
+# CURRENT MODE IS DRY-RUN (see the policy file): this workflow labels and
+# comments Dependabot PRs with a lane decision and merges nothing. Arming
+# (`mode: assisted`/`auto`) is a later, separately reviewed change.
+#
+# Security shape:
+# - Plain pull_request trigger (never pull_request_target) on same-repo
+#   Dependabot branches only; human PRs are ignored by the classifier job.
+# - The classifier job checks out the PR *base* SHA, so the code that
+#   classifies a PR is the trusted copy on main, never PR-head content.
+#   PR files/dependencies come from the API and dependabot/fetch-metadata.
+# - Top-level permissions are empty; each job grants only what it needs.
+# - Values from the event/metadata pass into scripts through env:, never
+#   inline in run: (see AGENTS.md).
+# - GitHub downgrades GITHUB_TOKEN to read-only on Dependabot-triggered
+#   pull_request workflows, so this job cannot post comments/labels and
+#   merges nothing. It uploads the lane decision as an artifact; the
+#   separate workflow_run poster (.github/workflows/factory-post.yml), which
+#   runs from the default branch with a write-capable token, validates and
+#   posts it. No PR code is ever executed with write permissions.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  classifier-tests:
+    name: Factory Classifier Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run classifier self-test
+        run: python3 .github/scripts/factory-classify.py --self-test
+
+  classify:
+    name: Factory Classification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      contents: read
+    steps:
+      - name: Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Checkout trusted classifier (PR base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Classify
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          # fetch-metadata v3 output names (see the pinned action's
+          # action.yml): package-ecosystem is the first dependency's
+          # ecosystem (a Dependabot PR is single-ecosystem by config
+          # entry, grouped or not); dependency-group is the group name
+          # and must never be used as the ecosystem.
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem || '' }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          DEPENDENCIES: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          set -euo pipefail
+          # --paginate emits one JSON array per page; slurp and merge them so
+          # files past the first page are classified too, not just page one.
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate \
+            --jq '[.[] | {filename, status}]' | jq -s 'add' > files.json
+          mode="$(grep -E '^mode:' .github/automation-policy.yml | awk '{print $2}')"
+          jq -n \
+            --arg author "$AUTHOR" \
+            --arg ecosystem "$ECOSYSTEM" \
+            --arg update_type "$UPDATE_TYPE" \
+            --arg mode "$mode" \
+            --arg deps "$DEPENDENCIES" \
+            --argjson files "$(cat files.json)" \
+            '{author: $author, ecosystem: $ecosystem, update_type: $update_type,
+              mode: $mode,
+              dependencies: ($deps | split(",") | map(select(length > 0))),
+              files: $files}' > pr.json
+          python3 .github/scripts/factory-classify.py \
+            --input pr.json --policy .github/automation-policy.yml \
+            --markdown-out comment.md | tee result.json
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          cp comment.md decision.md
+          lane="$(jq -r .lane result.json)"
+          echo "lane=${lane}" >> "$GITHUB_OUTPUT"
+          echo "${lane}" > lane.txt
+
+      - name: Upload lane decision
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: factory-decision
+          path: |
+            decision.md
+            lane.txt
+          retention-days: 1
+          if-no-files-found: error

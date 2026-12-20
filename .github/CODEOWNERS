@@ -1,0 +1,29 @@
+# Code owners for Vocalinux.
+#
+# Sensitive surface: anything that can change what ships, who can merge, or
+# how the factory decides. Keep this list short and owner-only; the branch
+# ruleset pairs with it (code-owner review + required checks on main).
+# The ruleset already requires code-owner review, but this repo had no
+# CODEOWNERS file until now, so that requirement had nobody to require.
+
+# Factory machinery: policy, classifier, workflow, and this file.
+.github/automation-policy.yml        @jatinkrmalik @Mr-Sunglasses
+.github/workflows/factory.yml        @jatinkrmalik @Mr-Sunglasses
+.github/workflows/factory-post.yml   @jatinkrmalik @Mr-Sunglasses
+.github/scripts/factory-classify.py  @jatinkrmalik @Mr-Sunglasses
+.github/CODEOWNERS                   @jatinkrmalik @Mr-Sunglasses
+
+# CI/CD, dependency intake, and the build recipes they run.
+.github/workflows/**                 @jatinkrmalik @Mr-Sunglasses
+.github/dependabot.yml               @jatinkrmalik @Mr-Sunglasses
+pyproject.toml                       @jatinkrmalik @Mr-Sunglasses
+justfile                             @jatinkrmalik @Mr-Sunglasses
+requirements/*.in                    @jatinkrmalik @Mr-Sunglasses
+
+# Installer and packaging/release surface: what gets built and shipped.
+install.sh                           @jatinkrmalik @Mr-Sunglasses
+uninstall.sh                         @jatinkrmalik @Mr-Sunglasses
+install.d/**                         @jatinkrmalik @Mr-Sunglasses
+scripts/**                           @jatinkrmalik @Mr-Sunglasses
+packaging/**                         @jatinkrmalik @Mr-Sunglasses
+snap/**                              @jatinkrmalik @Mr-Sunglasses

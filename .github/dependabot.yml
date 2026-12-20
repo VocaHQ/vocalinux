@@ -1,3 +1,10 @@
+# Dependabot version updates. Security updates are enabled in the repository
+# settings and are not limited by this file.
+#
+# Lane labels are for the software factory (.github/automation-policy.yml):
+# factory:green proposes, factory:yellow still needs a maintainer. The
+# factory:green / factory:yellow / factory:red labels themselves are
+# created by the factory poster workflow at runtime if missing.
 version: 2
 updates:
   # Actions are pinned by commit SHA (tests/test_workflow_action_pins.py), which
@@ -8,7 +15,64 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Let a new release age a week before proposing it, so a compromised or
+    # yanked release is usually caught before it reaches a PR.
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:
           - '*'
+    labels:
+      - dependencies
+      - github_actions
+      - factory:green
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # The hash-pinned requirements exports (uv.lock stays the source of truth;
+  # AGENTS.md: do not edit these by hand, regenerate with `just lock`). A
+  # bump here that lands without the matching uv.lock change fails the
+  # export check in CI (see PR #1105) - the factory policy records that
+  # drift risk next to the pip green lane.
+  - package-ecosystem: pip
+    directory: /requirements
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      pip:
+        patterns:
+          - '*'
+    labels:
+      - dependencies
+      - python
+      - factory:green
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # Website dependencies in web/. Next.js and React are production
+  # dependencies of the static site, so these stay yellow-lane: a
+  # maintainer looks before anything merges.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      npm_and_yarn:
+        patterns:
+          - '*'
+    labels:
+      - dependencies
+      - javascript
+      - factory:yellow
+    commit-message:
+      prefix: chore
+      include: scope
