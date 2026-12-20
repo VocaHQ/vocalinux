@@ -538,12 +538,32 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
         mock_window.get_visible.return_value = True
         mock_window.is_composited.return_value = True
 
-        overlay.on_recognition_state(RecognitionState.IDLE)
+        with patch.object(overlay, "_display_is_wayland", return_value=True):
+            overlay.on_recognition_state(RecognitionState.IDLE)
 
         mock_window.hide.assert_not_called()
         mock_window.set_opacity.assert_called_with(0.0)
+        overlay._drawing_area.queue_draw.assert_called_once()
         overlay._window = None
         overlay.destroy()
+
+    def test_idle_and_error_unmap_composited_x11_window(self) -> None:
+        """XWayland ignores opacity on override-redirect windows, so unmap them."""
+        for state in (RecognitionState.IDLE, RecognitionState.ERROR):
+            with self.subTest(state=state):
+                overlay, mock_window = self._mock_window_overlay()
+                overlay._use_layer_shell = True  # skip positioning
+                mock_window.is_composited.return_value = True
+
+                with patch.object(overlay, "_display_is_wayland", return_value=False):
+                    overlay.on_recognition_state(RecognitionState.LISTENING)
+                    mock_window.get_visible.return_value = True
+                    overlay.on_recognition_state(state)
+
+                mock_window.hide.assert_called_once()
+                self.assertIsNone(overlay._anim_id)
+                overlay._window = None
+                overlay.destroy()
 
     def test_sync_shows_on_listening_hides_on_idle(self):
         overlay = _overlay_without_gtk(enabled=True)
@@ -555,6 +575,9 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
         overlay._GLib = MagicMock()
         overlay._GLib.timeout_add.return_value = 42
         overlay._drawing_area = MagicMock()
+        wayland = patch.object(overlay, "_display_is_wayland", return_value=True)
+        wayland.start()
+        self.addCleanup(wayland.stop)
 
         try:
             overlay.on_recognition_state(RecognitionState.LISTENING)
@@ -831,6 +854,10 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
         widget = MagicMock()
         cr = MagicMock()
         self.assertFalse(overlay._on_draw(widget, cr))
+        # The previous frame is erased, and nothing new is drawn over it.
+        cr.set_source_rgba.assert_called_once_with(0, 0, 0, 0)
+        cr.paint.assert_called_once()
+        cr.arc.assert_not_called()
 
     def test_on_draw_listening_paints_rings_and_ripple(self):
         overlay = _overlay_without_gtk(enabled=True)
