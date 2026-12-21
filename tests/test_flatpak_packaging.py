@@ -19,6 +19,7 @@ repo.
 """
 
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -406,6 +407,71 @@ def test_the_overlay_layer_shell_typelib_is_bundled() -> None:
     ), f"{source['url']} is not a release tag archive"
     assert re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
     assert "--env=GI_TYPELIB_PATH=/app/lib/girepository-1.0" in manifest["finish-args"]
+
+
+def test_system_audio_gets_the_pipewire_socket_and_nothing_broader() -> None:
+    """System audio runs pw-dump/pw-record from the GNOME runtime, which need
+    the PipeWire socket; --socket=pulseaudio alone does not share it, so the
+    "System audio" list was silently empty. Only that socket is granted: no
+    host filesystem, host spawn or extra bus names come with the fix."""
+    finish_args = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["finish-args"]
+    assert "--filesystem=xdg-run/pipewire-0" in finish_args
+    assert "--socket=pulseaudio" in finish_args
+    for arg in finish_args:
+        assert not arg.startswith("--own-name"), arg
+        assert arg not in (
+            "--filesystem=host",
+            "--talk-name=org.freedesktop.Flatpak",
+            "--socket=session-bus",
+        ), arg
+
+
+def test_the_pipewire_socket_is_the_only_filesystem_grant() -> None:
+    """A wider path (xdg-run, home) would also reach the socket, so the
+    feature keeps working while the sandbox quietly loses its point."""
+    finish_args = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["finish-args"]
+    grants = [arg for arg in finish_args if arg.startswith("--filesystem=")]
+    assert grants == ["--filesystem=xdg-run/pipewire-0"]
+
+
+def _pw_tool_smoke_script() -> str:
+    """The sh -c script flatpak.yml runs inside the built Flatpak."""
+    # The quote must end the line: `|| true` after it would hide a failure.
+    match = re.search(
+        r"flatpak_app \\\n\s*sh -c '([^'\n]*pw-dump[^'\n]*)'\n", WORKFLOW.read_text("utf-8")
+    )
+    assert (
+        match
+    ), "flatpak.yml no longer checks that the built Flatpak can run pw-dump and pw-record"
+    return match.group(1)
+
+
+@pytest.mark.parametrize(
+    "tools, passes",
+    [
+        (("pw-dump", "pw-record"), True),
+        (("pw-record",), False),
+        (("pw-dump",), False),
+        ((), False),
+    ],
+)
+def test_the_pw_tool_smoke_fails_when_either_tool_is_missing(
+    tmp_path: Path, tools: tuple[str, ...], passes: bool
+) -> None:
+    """get_system_audio_sources() needs both tools. `command -v a b` exits 0
+    when only one is found, so the smoke is run against a PATH holding exactly
+    `tools` rather than matched as text."""
+    for tool in tools:
+        stub = tmp_path / tool
+        stub.write_text("#!/bin/sh\n", encoding="utf-8")
+        stub.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", "-c", _pw_tool_smoke_script()],
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        check=False,
+    )
+    assert (result.returncode == 0) is passes, result
 
 
 def test_a_lock_refresh_reaches_the_flatpak_build() -> None:

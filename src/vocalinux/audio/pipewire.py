@@ -31,7 +31,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from ..utils.host_process import host_env
 from .errors import CaptureStalledError
@@ -328,20 +328,45 @@ def _parse_alsa_capture_descriptions(objects: object) -> Dict[str, str]:
     return descriptions
 
 
+#: pw-dump failures already logged; the device list is re-read on every
+#: Settings refresh, so each distinct failure is reported once per process.
+_reported_pw_dump_failures: Set[str] = set()
+
+
+def _report_pw_dump_failure(reason: str) -> None:
+    if reason in _reported_pw_dump_failures:
+        return
+    _reported_pw_dump_failures.add(reason)
+    logger.warning(
+        "pw-dump failed (%s); system-audio sources are unavailable."
+        " In a Flatpak this usually means the PipeWire socket is not shared"
+        " (--filesystem=xdg-run/pipewire-0).",
+        reason,
+    )
+
+
 def _load_pw_dump(runner: Optional[CommandRunner] = None) -> Optional[object]:
     """Run ``pw-dump`` and parse its JSON, or None when that is not possible."""
     runner = runner or _run_host_command
     try:
-        code, stdout, _stderr = runner(["pw-dump"])
+        code, stdout, stderr = runner(["pw-dump"])
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         logger.debug("pw-dump failed: %s", exc)
         return None
-    if code != 0 or not stdout.strip():
+    if code != 0:
+        # First stderr line only: the full graph or a long trace is not useful here.
+        first_line = next((line.strip() for line in stderr.splitlines() if line.strip()), "")
+        _report_pw_dump_failure(
+            f"exit {code}: {first_line[:200]}" if first_line else f"exit {code}"
+        )
+        return None
+    if not stdout.strip():
+        _report_pw_dump_failure("empty output")
         return None
     try:
         objects: object = json.loads(stdout)
     except ValueError:
-        logger.debug("Could not parse pw-dump output as JSON")
+        _report_pw_dump_failure("output is not valid JSON")
         return None
     return objects
 

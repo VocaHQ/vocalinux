@@ -22,6 +22,10 @@ finish-args:
   - --socket=wayland
   # Microphone capture (works against PulseAudio and PipeWire-pulse).
   - --socket=pulseaudio
+  # System-audio capture: pw-dump lists sinks, pw-record records their monitor.
+  # This exposes the whole PipeWire graph (video nodes too), bypassing portals.
+  # Revoke: flatpak override --user --nofilesystem=xdg-run/pipewire-0 com.vocalinux.Vocalinux
+  - --filesystem=xdg-run/pipewire-0
   # GPU render node for the Vulkan-accelerated whisper.cpp build.
   - --device=dri
   # /dev/input for evdev hotkeys on Wayland/XWayland and /dev/uinput for ydotool

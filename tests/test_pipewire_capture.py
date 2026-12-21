@@ -226,6 +226,56 @@ class TestGetSystemAudioSources(unittest.TestCase):
         )
         assert sources == []
 
+    def test_connection_failure_is_logged_once_with_code_and_reason(self) -> None:
+        # Flatpak without the PipeWire socket: pw-dump is present but cannot
+        # connect. The list stays empty (microphones unaffected), and the
+        # reason is logged once, not on every Settings refresh.
+        stderr = "can't connect: Host is down " + "x" * 5000 + "\nsecond line\n"
+
+        def _run(args: List[str]) -> Tuple[int, str, str]:
+            return (255, "", stderr)
+
+        with patch("vocalinux.audio.pipewire._reported_pw_dump_failures", set()):
+            with self.assertLogs("vocalinux.audio.pipewire", level="WARNING") as logs:
+                for _ in range(3):
+                    assert (
+                        get_system_audio_sources(runner=_run, which=lambda name: "/usr/bin/pw-dump")
+                        == []
+                    )
+        assert len(logs.records) == 1
+        message = logs.records[0].getMessage()
+        assert "exit 255: can't connect: Host is down" in message
+        assert "x" * 300 not in message
+        assert "second line" not in message
+
+    def _failure_logs(self, result: Tuple[int, str, str]) -> List[str]:
+        with patch("vocalinux.audio.pipewire._reported_pw_dump_failures", set()):
+            with self.assertLogs("vocalinux.audio.pipewire", level="WARNING") as logs:
+                assert (
+                    get_system_audio_sources(
+                        runner=lambda args: result, which=lambda name: "/usr/bin/pw-dump"
+                    )
+                    == []
+                )
+        return [record.getMessage() for record in logs.records]
+
+    def test_failure_message_points_at_the_flatpak_socket(self) -> None:
+        (message,) = self._failure_logs((255, "", "can't connect"))
+        assert "--filesystem=xdg-run/pipewire-0" in message
+
+    def test_failure_reason_skips_blank_stderr_lines(self) -> None:
+        (message,) = self._failure_logs((1, "", "\n  \ncan't connect: Host is down\n"))
+        assert "exit 1: can't connect: Host is down" in message
+
+    def test_signal_exit_is_reported_with_its_code(self) -> None:
+        # subprocess reports death by signal as a negative return code.
+        (message,) = self._failure_logs((-11, "", ""))
+        assert "pw-dump failed (exit -11)" in message
+
+    def test_empty_and_invalid_output_are_reported(self) -> None:
+        assert "(empty output)" in self._failure_logs((0, "", ""))[0]
+        assert "(output is not valid JSON)" in self._failure_logs((0, "{nope", ""))[0]
+
     def test_invalid_json_returns_empty(self) -> None:
         sources = get_system_audio_sources(
             runner=lambda args: (0, "{nope", ""), which=lambda name: "/usr/bin/pw-dump"

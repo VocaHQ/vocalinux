@@ -122,3 +122,6 @@ jobs:
           onnxruntime.InferenceSession(str(vad_model), providers=["CPUExecutionProvider"])
           print("Flatpak smoke (sherpa_onnx -> onnxruntime) OK:", sherpa_onnx.__version__, onnxruntime.__version__)
           '
+          # System audio uses the runtime's PipeWire tools; nothing bundles them.
+          flatpak build --runtime --nofilesystem=host flatpak_app \
+            sh -c 'command -v pw-dump && command -v pw-record'
