@@ -284,7 +284,7 @@ UPGRADE_MODE="no"
 REBUILD_WHISPERCPP="ask"
 # Pinned pywhispercpp release (sdist, built from source). Keep in sync with
 # uv.lock and the requirements/ exports.
-PYWHISPERCPP_VERSION="1.5.0"
+PYWHISPERCPP_VERSION="1.5.1"
 HAS_NVIDIA_GPU="unknown"
 GPU_NAME=""
 GPU_MEMORY=""

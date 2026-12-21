@@ -21,6 +21,7 @@ SMOKE_SH = NATIVE / "smoke-test.sh"
 PINS = NATIVE / "tool_checksums.txt"
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 RUNTIME = REPO_ROOT / "requirements" / "runtime.txt"
+UV_LOCK = REPO_ROOT / "uv.lock"
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 RELEASE_YML = WORKFLOWS / "release.yml"
 PIPELINE_YML = WORKFLOWS / "unified-pipeline.yml"
@@ -126,6 +127,12 @@ def _exported_versions() -> dict:
     }
 
 
+def _vendor_pys() -> list[str]:
+    match = re.search(r'VENDOR_PYS="([^"]+)"', BUILD_SH.read_text(encoding="utf-8"))
+    assert match, "VENDOR_PYS not set in build.sh"
+    return match.group(1).split()
+
+
 def test_vendored_set_matches_build_sh_and_runtime_pins() -> None:
     """The vendored wheels are exactly the pinned ones: anything else vendored
     drifts from the lock, anything not vendored goes undeclared."""
@@ -201,14 +208,69 @@ def test_python_floor_matches_requires_python() -> None:
     assert f"python3 (>= {floor})" in deps["deb"]["depends"]
     assert f"python3 >= {floor}" in deps["rpm"]["depends"]
     # VENDOR_PYS in build.sh must start at the same floor and cover the CI
-    # matrix (3.11..3.14): a missing version means a distro Python with no
-    # wheel to load.
-    build = BUILD_SH.read_text(encoding="utf-8")
-    match = re.search(r'VENDOR_PYS="([^"]+)"', build)
-    assert match, "VENDOR_PYS not set in build.sh"
-    versions = match.group(1).split()
+    # matrix: a missing version means a distro Python with no wheel to load.
+    versions = _vendor_pys()
     assert versions[0] == floor, f"VENDOR_PYS floor {versions[0]} != requires-python {floor}"
     assert versions == sorted(versions, key=lambda v: tuple(map(int, v.split("."))))
+    ci = re.search(r"python-version: \[([^\]]+)\]", PIPELINE_YML.read_text(encoding="utf-8"))
+    assert ci, "python-version matrix not found in unified-pipeline.yml"
+    missing = set(re.findall(r"\d+\.\d+", ci.group(1))) - set(versions)
+    assert not missing, f"VENDOR_PYS lacks CI Pythons {sorted(missing)}"
+
+
+def test_every_vendored_python_has_a_locked_pywhispercpp_wheel() -> None:
+    """pywhispercpp has no abi3 wheel, so each VENDOR_PYS entry needs its own
+    cpXY wheel in the locked release. 1.5.0 stopped at cp314, which shipped an
+    RPM with no local engine on Fedora 45's Python 3.15; build.sh only fails at
+    download time, inside docker, so catch it here offline."""
+    lock = tomllib.loads(UV_LOCK.read_text(encoding="utf-8"))
+    (pkg,) = [p for p in lock["package"] if p["name"] == "pywhispercpp"]
+    wheels = [Path(w["url"]).name for w in pkg.get("wheels", [])]
+    for version in _vendor_pys():
+        tag = "cp" + version.replace(".", "")
+        for arch in ("x86_64", "aarch64"):
+            assert any(
+                f"-{tag}-{tag}-manylinux" in name and name.endswith(f"_{arch}.whl")
+                for name in wheels
+            ), f"pywhispercpp {pkg['version']} has no {tag} manylinux {arch} wheel in uv.lock"
+
+
+#: /usr/bin/python3 of each image in the native-smoke matrix. The package runs
+#: on the distro interpreter, so VENDOR_PYS must reach every one of them.
+SMOKE_DISTRO_PYTHON = {
+    "debian:12": "3.11",
+    "ubuntu:24.04": "3.12",
+    "fedora:42": "3.13",
+    "fedora:45": "3.15",
+}
+
+
+def _smoke_matrix() -> list[str]:
+    text = PIPELINE_YML.read_text(encoding="utf-8")
+    matrix = re.search(r"native-smoke:.*?distro:\n((?:\s+- [^\n]+\n)+)", text, re.S)
+    assert matrix, "native-smoke distro matrix not found in unified-pipeline.yml"
+    return re.findall(r"- (\S+)", matrix.group(1))
+
+
+def test_vendor_pys_reaches_every_smoke_distro_python() -> None:
+    """CI's own Pythons stop at 3.14, so only the smoke distros prove 3.15:
+    dropping it from VENDOR_PYS left Fedora 45 with no local engine."""
+    versions = _vendor_pys()
+    assert len(versions) == len(set(versions)), f"VENDOR_PYS repeats a version: {versions}"
+    for distro in _smoke_matrix():
+        assert distro in SMOKE_DISTRO_PYTHON, f"add {distro}'s python3 to SMOKE_DISTRO_PYTHON"
+        python = SMOKE_DISTRO_PYTHON[distro]
+        assert python in versions, f"VENDOR_PYS lacks {python}, the python3 of {distro}"
+
+
+def test_vendor_wheels_are_downloaded_per_interpreter() -> None:
+    """Without --python-version pip resolves for the builder's own Python, so
+    every VENDOR_PYS pass fetches the same cp311 wheel and the rest are absent."""
+    build = BUILD_SH.read_text(encoding="utf-8")
+    assert "for PYV in $VENDOR_PYS; do" in build
+    assert re.search(
+        r'pip3 download [^\n]*\\\n\s+--python-version "\$PYV" ', build
+    ), 'pip3 download must pass --python-version "$PYV"'
 
 
 def test_host_tools_are_recommended_in_both_formats() -> None:
@@ -361,7 +423,7 @@ def test_pipeline_gates_the_packages() -> None:
     assert "- 'packaging/native/**'" in text, "changes filter must watch packaging/native"
     assert "native-build:" in text and "native-smoke:" in text
     assert "native-x86_64" in text
-    for distro in ("debian:12", "fedora:42"):
+    for distro in ("debian:12", "fedora:42", "fedora:45"):
         assert distro in text, f"{distro} missing from the smoke matrix"
     # Each distro in the smoke matrix needs a recipe in smoke-test.sh.
     smoke = SMOKE_SH.read_text(encoding="utf-8")

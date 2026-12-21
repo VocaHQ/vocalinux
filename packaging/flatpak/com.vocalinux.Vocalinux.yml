@@ -8,7 +8,7 @@ command: vocalinux
 build-options:
   env:
     NO_REPAIR: "1"
-    PYWHISPERCPP_VERSION: "1.5.0"
+    PYWHISPERCPP_VERSION: "1.5.1"
 
 finish-args:
   # Download speech-recognition models on first run.
