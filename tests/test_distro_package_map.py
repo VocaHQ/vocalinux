@@ -202,3 +202,30 @@ def test_unsupported_distros_do_not_read_uninitialized_package_arrays() -> None:
     guard = installer.index('[[ -z "${XDOTOOL_PACKAGES+x}" ]]')
     first_read = installer.index("${XDOTOOL_PACKAGES[0]}")
     assert guard < first_read
+
+
+#: Package carrying SPIRV-HeadersConfig.cmake, which whisper.cpp's Vulkan
+#: backend (pywhispercpp >= 1.5.1) requires, per map that builds it.
+SPIRV_HEADERS_PACKAGES = {
+    "ubuntu": "spirv-headers",
+    "debian_12": "spirv-headers",
+    "debian_13_plus": "spirv-headers",
+    "fedora": "spirv-headers-devel",
+    "arch": "spirv-headers",
+    "suse": "spirv-headers",
+    "alpine": "spirv-headers",
+    "void": "SPIRV-Headers",
+    "solus": "spirv-headers",
+    "gentoo": "dev-util/spirv-headers",
+    "mageia": "spirv-headers",
+}
+
+
+@pytest.mark.parametrize("distro, package", sorted(SPIRV_HEADERS_PACKAGES.items()))
+def test_vulkan_build_maps_install_spirv_headers(distro: str, package: str) -> None:
+    """Without it the whisper.cpp Vulkan rebuild fails at configure time and
+    install.sh quietly falls back to a CPU build."""
+    distribution = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))["distributions"][distro]
+    # install.sh installs `system` everywhere and adds `vulkan` only on SUSE.
+    installed = distribution["system"] + (distribution["vulkan"] if distro == "suse" else [])
+    assert package in installed

@@ -9,6 +9,7 @@ schema_version: 1
 distributions:
   ubuntu:
     # libssl/autotools/libtool/patchelf support pywhispercpp source builds.
+    # spirv-headers: whisper.cpp's Vulkan backend requires its CMake config.
     system:
       - python3-pip
       - python3-gi
@@ -27,6 +28,7 @@ distributions:
       - unzip
       - vulkan-tools
       - libvulkan-dev
+      - spirv-headers
       - xclip
       - xsel
       - wl-clipboard
@@ -63,6 +65,7 @@ distributions:
       - unzip
       - vulkan-tools
       - libvulkan-dev
+      - spirv-headers
       - xclip
       - xsel
       - wl-clipboard
@@ -102,6 +105,7 @@ distributions:
       - unzip
       - vulkan-tools
       - libvulkan-dev
+      - spirv-headers
       - xclip
       - xsel
       - wl-clipboard
@@ -123,7 +127,7 @@ distributions:
     # cairo-devel is needed because the pinned pycairo builds from source.
     # gcc-c++/make compile the pywhispercpp sdist (the wheel SIGILLs on old CPUs)
     # and the evdev/PyAudio sdists; python3-devel only guarantees gcc.
-    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, glslc, patchelf, xclip, xsel, wl-clipboard]
+    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, spirv-headers-devel, glslc, patchelf, xclip, xsel, wl-clipboard]
     appindicator: [libayatana-appindicator-gtk3, libappindicator-gtk3]
     text_input:
       xdotool: [xdotool]
@@ -131,7 +135,7 @@ distributions:
       ydotool: [ydotool]
 
   arch:
-    system: [python-pip, python-gobject, gtk3, ibus, gobject-introspection, python-cairo, portaudio, python-virtualenv, pkg-config, cmake, wget, curl, unzip, base-devel, vulkan-tools, vulkan-headers, shaderc, patchelf, xclip, xsel, wl-clipboard]
+    system: [python-pip, python-gobject, gtk3, ibus, gobject-introspection, python-cairo, portaudio, python-virtualenv, pkg-config, cmake, wget, curl, unzip, base-devel, vulkan-tools, vulkan-headers, spirv-headers, shaderc, patchelf, xclip, xsel, wl-clipboard]
     appindicator: [libayatana-appindicator, libappindicator-gtk3]
     text_input:
       xdotool: [xdotool]
@@ -151,7 +155,7 @@ distributions:
       devel: devel
       virtualenv: virtualenv
       venv: venv
-    vulkan: [vulkan-tools, vulkan-devel]
+    vulkan: [vulkan-tools, vulkan-devel, spirv-headers]
     shader_compiler: [shaderc, glslang-devel, glslang]
     text_input:
       xdotool: [xdotool]
@@ -159,7 +163,7 @@ distributions:
       ydotool: [ydotool]
 
   gentoo:
-    system: [dev-python/pygobject:3, x11-libs/gtk+:3, dev-libs/libayatana-appindicator, media-libs/portaudio, dev-lang/python:3.11, pkgconf, cmake, media-libs/shaderc, dev-util/patchelf, x11-misc/xclip, x11-misc/xsel, gui-apps/wl-clipboard]
+    system: [dev-python/pygobject:3, x11-libs/gtk+:3, dev-libs/libayatana-appindicator, media-libs/portaudio, dev-lang/python:3.11, pkgconf, cmake, media-libs/shaderc, dev-util/spirv-headers, dev-util/patchelf, x11-misc/xclip, x11-misc/xsel, gui-apps/wl-clipboard]
     text_input:
       xdotool: [x11-misc/xdotool]
       wtype: [x11-misc/wtype]
@@ -168,7 +172,7 @@ distributions:
   alpine:
     # cairo-dev is needed because the pinned pycairo builds from source.
     # build-base compiles the pywhispercpp sdist and the evdev/PyAudio sdists.
-    system: [py3-gobject3, py3-pip, gtk+3.0, py3-cairo, portaudio-dev, cairo-dev, py3-virtualenv, pkgconf, cmake, build-base, wget, curl, unzip, shaderc, patchelf, vulkan-tools, xclip, xsel, wl-clipboard]
+    system: [py3-gobject3, py3-pip, gtk+3.0, py3-cairo, portaudio-dev, cairo-dev, py3-virtualenv, pkgconf, cmake, build-base, wget, curl, unzip, shaderc, spirv-headers, patchelf, vulkan-tools, xclip, xsel, wl-clipboard]
     text_input:
       xdotool: [xdotool]
       wtype: [wtype]
@@ -177,7 +181,7 @@ distributions:
   void:
     # cairo-devel is needed because the pinned pycairo builds from source.
     # base-devel compiles the pywhispercpp sdist and the evdev/PyAudio sdists.
-    system: [python3-pip, python3-gobject, gtk+3, libappindicator-gtk3, gobject-introspection, portaudio-devel, cairo-devel, python3-devel, pkg-config, cmake, base-devel, wget, curl, unzip, shaderc, patchelf, Vulkan-Tools, xclip, xsel, wl-clipboard]
+    system: [python3-pip, python3-gobject, gtk+3, libappindicator-gtk3, gobject-introspection, portaudio-devel, cairo-devel, python3-devel, pkg-config, cmake, base-devel, wget, curl, unzip, shaderc, SPIRV-Headers, patchelf, Vulkan-Tools, xclip, xsel, wl-clipboard]
     text_input:
       xdotool: [xdotool]
       wtype: [wtype]
@@ -186,7 +190,7 @@ distributions:
   solus:
     # cairo-devel is needed because the pinned pycairo builds from source.
     # gcc/g++/make compile the pywhispercpp sdist and the evdev/PyAudio sdists.
-    system: [python3-pip, python3-gobject, gtk3, libappindicator, gobject-introspection-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc, g++, make, wget, curl, unzip, shaderc, patchelf, vulkan-tools, xclip, xsel, wl-clipboard]
+    system: [python3-pip, python3-gobject, gtk3, libappindicator, gobject-introspection-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc, g++, make, wget, curl, unzip, shaderc, spirv-headers, patchelf, vulkan-tools, xclip, xsel, wl-clipboard]
     text_input:
       xdotool: [xdotool]
       wtype: [wtype]
@@ -195,7 +199,7 @@ distributions:
   mageia:
     # The existing installer deliberately follows Fedora's package inventory,
     # including gcc-c++/make for the pywhispercpp sdist compile.
-    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, glslc, patchelf, xclip, xsel, wl-clipboard]
+    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, spirv-headers, glslc, patchelf, xclip, xsel, wl-clipboard]
     text_input:
       xdotool: [xdotool]
       wtype: [wtype]

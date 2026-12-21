@@ -406,6 +406,17 @@ ensure_vulkan_headers() {
   fi
   echo "  $(sed -n 's/.*VK_HEADER_VERSION \([0-9]*\).*/vulkan headers 1.x.\1/p' \
     "$VULKAN_INCLUDE_DIR/vulkan/vulkan_core.h" | head -1)"
+  # ggml-vulkan needs SPIRV-Headers' CMake package config, which only an
+  # install generates; the base image packages none (see the pin).
+  SPIRV_HEADERS_PREFIX="$WORKDIR/spirv-headers-prefix"
+  if [ ! -f "$SPIRV_HEADERS_PREFIX/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]; then
+    echo "== Installing pinned SPIRV-Headers =="
+    checkout_pinned spirv-headers "$WORKDIR/spirv-headers"
+    cmake -S "$WORKDIR/spirv-headers" -B "$WORKDIR/spirv-headers/build" -G Ninja \
+      -DSPIRV_HEADERS_ENABLE_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$SPIRV_HEADERS_PREFIX" >/dev/null
+    cmake --install "$WORKDIR/spirv-headers/build" >/dev/null
+  fi
+  echo "  spirv-headers: $SPIRV_HEADERS_PREFIX"
 }
 
 remove_appdir_pywhispercpp() {
@@ -451,9 +462,12 @@ _install_pinned_pywhispercpp() {
        found {exit}' "$REPO_ROOT/requirements/vad.txt" > "$WORKDIR/pywhispercpp.txt"
   # Hosts that default cc/c++ to clang (this Cloud Agent image) fail the
   # CMAKE C++ compiler test: clang does not search gcc's libstdc++ path.
+  # ggml-vulkan finds SPIRV-Headers' package but never links its target, so
+  # the headers have to be on the compiler's own search path as well.
   CC="${CC:-gcc}" CXX="${CXX:-g++}" \
+    CPLUS_INCLUDE_PATH="${SPIRV_HEADERS_PREFIX:+$SPIRV_HEADERS_PREFIX/include${CPLUS_INCLUDE_PATH:+:}}${CPLUS_INCLUDE_PATH:-}" \
     GGML_VULKAN="${GGML_VULKAN:-0}" \
-    CMAKE_ARGS="-DCMAKE_INSTALL_RPATH=\$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON $PORTABLE_GGML_CMAKE_ARGS${VULKAN_INCLUDE_DIR:+ -DVulkan_INCLUDE_DIR=$VULKAN_INCLUDE_DIR}" \
+    CMAKE_ARGS="-DCMAKE_INSTALL_RPATH=\$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON $PORTABLE_GGML_CMAKE_ARGS${VULKAN_INCLUDE_DIR:+ -DVulkan_INCLUDE_DIR=$VULKAN_INCLUDE_DIR}${SPIRV_HEADERS_PREFIX:+ -DCMAKE_PREFIX_PATH=$SPIRV_HEADERS_PREFIX}" \
     uv_install --verbose --require-hashes --no-deps \
       --reinstall-package pywhispercpp --no-binary pywhispercpp \
       -r "$WORKDIR/pywhispercpp.txt" >"$pip_log" 2>&1

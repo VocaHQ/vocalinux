@@ -144,6 +144,18 @@ modules:
           - sed -i '/add_subdirectory(manpage)/d' CMakeLists.txt
           - sed -i 's/project(ydotool C)/project(ydotool C)\nadd_definitions(-DVERSION=\\"1.0.4\\")/' CMakeLists.txt
 
+  # whisper.cpp's Vulkan backend (pywhispercpp >= 1.5.1) calls
+  # find_package(SPIRV-Headers), which the GNOME SDK does not ship. Build-time
+  # headers only; match the SDK's Vulkan (1.4.321 in GNOME 50).
+  - name: spirv-headers
+    buildsystem: cmake-ninja
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        url: https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.321.0.tar.gz
+        sha256: 5bbea925663d4cd2bab23efad53874f2718248a73dcaf9dd21dff8cb48e602fc
+
   - python3-build-dependencies.yaml
   - python3-dependencies.yaml
 
