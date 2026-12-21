@@ -41,6 +41,9 @@ from ..audio.pipewire import (  # noqa: E402
     friendly_device_label,
     get_alsa_capture_descriptions,
     has_alsa_hw_address,
+    is_pipewire_device,
+    is_pipewire_device_index,
+    resolve_pipewire_source,
 )
 from ..audio.pulse_sources import (  # noqa: E402
     PULSE_INDEX_BASE,
@@ -238,9 +241,14 @@ def _resolve_audio_device_selection(
     snap source is never matched by index: positions shift as sources come
     and go, so the index may now belong to a different microphone. Pass the
     ``pulse_sources`` that built ``devices`` to avoid listing them again.
+
+    A named PipeWire system-audio source follows the same rule, resolved the
+    way capture resolves it (description, then ``node.name``): when its sink
+    is gone, its position belongs to another sink.
     """
     saved_raw_name = _raw_audio_device_name(saved_name)
     named_pulse_source = bool(saved_raw_name) and is_pulse_device_index(saved_index)
+    named_pipewire_source = bool(saved_raw_name) and is_pipewire_device(saved_index, saved_raw_name)
     if named_pulse_source:
         live_label = pulse_label_for_name(saved_raw_name, pulse_sources)
         if live_label:
@@ -251,6 +259,13 @@ def _resolve_audio_device_selection(
         for idx, name, _is_default in devices:
             if name == saved_raw_name:
                 return int(idx)
+    if named_pipewire_source:
+        source = resolve_pipewire_source(saved_index, saved_raw_name)
+        if source is not None:
+            for idx, name, _is_default in devices:
+                if name == source.display_name and is_pipewire_device_index(idx):
+                    return int(idx)
+        return None
     if saved_index is not None and not named_pulse_source:
         for idx, _name, _is_default in devices:
             if idx == saved_index:
@@ -2313,6 +2328,13 @@ def _combo_chrome(combo: Gtk.Widget, tooltip: Optional[str] = None) -> None:
 
 
 _AUDIO_DEVICE_TOOLTIP = "Select the microphone to use for voice recognition"
+_AUDIO_DEVICE_SUBTITLE = "Microphone used for voice recognition"
+_AUDIO_DEVICE_UNAVAILABLE_SUBTITLE = (
+    "The saved system audio source is not available. "
+    "Reconnect it and press Refresh, or choose another source."
+)
+# Combo id of a saved system-audio source that is not listed right now.
+_UNAVAILABLE_AUDIO_DEVICE_ID = "unavailable"
 
 
 def _sync_audio_device_tooltip(
@@ -3354,11 +3376,12 @@ class SettingsDialog(AboutSectionMixin):
 
         device_row = PreferenceRow(
             title="Input Device",
-            subtitle="Microphone used for voice recognition",
+            subtitle=_AUDIO_DEVICE_SUBTITLE,
             widget=_combo_with_suffix(self.audio_device_combo, refresh_btn),
             keywords=("microphone", "mic", "input"),
         )
         group.add_row(device_row)
+        self.audio_device_row = device_row
 
         # Microphone test row; the live level shows in the status strip below.
         self.test_audio_btn = Gtk.Button(label="Test")
@@ -10190,6 +10213,7 @@ For now, the engine has been reverted to VOSK."""
         from ..speech_recognition.recognition_manager import get_audio_input_devices
 
         self.audio_device_combo.remove_all()
+        self._audio_unavailable_position: Optional[int] = None
 
         self.audio_device_combo.append("-1", "System Default")
 
@@ -10226,6 +10250,7 @@ For now, the engine has been reverted to VOSK."""
 
         saved_device = self.config_manager.get_optional_int("audio", "device_index", None)
         saved_device_name = self.config_manager.get("audio", "device_name", None)
+        saved_unavailable = False
 
         if saved_device is None:
             self.audio_device_combo.set_active_id("-1")
@@ -10241,6 +10266,21 @@ For now, the engine has been reverted to VOSK."""
                     self.config_manager.set("audio", "device_name", saved_raw_name)
                     self.config_manager.set("audio", "device_index", matched_index)
                     self.config_manager.save_settings()
+            elif is_pipewire_device(saved_device, saved_device_name):
+                # Keep a saved system-audio source while it is gone (sink unplugged, no
+                # PipeWire access): replacing it with the microphone would record the wrong audio.
+                logger.warning(
+                    f"Saved system audio source {saved_device} "
+                    f"(name: {saved_device_name}) is unavailable; keeping it"
+                )
+                # Marker first: the fixed-width combo truncates the end of long labels.
+                self.audio_device_combo.append(
+                    _UNAVAILABLE_AUDIO_DEVICE_ID,
+                    f"Unavailable — {saved_device_name or 'System audio'}",
+                )
+                self._audio_unavailable_position = len(devices) + 1  # after "System Default"
+                self.audio_device_combo.set_active_id(_UNAVAILABLE_AUDIO_DEVICE_ID)
+                saved_unavailable = True
             else:
                 logger.warning(
                     f"Saved audio device {saved_device} "
@@ -10255,12 +10295,18 @@ For now, the engine has been reverted to VOSK."""
                     self.speech_engine.set_audio_device(None, None)
 
         _sync_audio_device_tooltip(self.audio_device_combo, self._audio_device_names)
+        self.audio_device_row.set_subtitle(
+            _AUDIO_DEVICE_UNAVAILABLE_SUBTITLE if saved_unavailable else _AUDIO_DEVICE_SUBTITLE
+        )
         logger.info(f"Found {len(devices)} audio input devices")
 
     def _on_refresh_audio_devices(self, widget):
         """Handle refresh button click for audio devices."""
         self._populate_audio_devices()
-        self.audio_test_status.set_markup("<i>Device list refreshed</i>")
+        if self.audio_device_combo.get_active_id() == _UNAVAILABLE_AUDIO_DEVICE_ID:
+            self.audio_test_status.set_markup("<i>Saved system audio source is unavailable</i>")
+        else:
+            self.audio_test_status.set_markup("<i>Device list refreshed</i>")
 
     def _on_audio_device_changed(self, widget):
         """Handle changes in the selected audio device."""
@@ -10269,8 +10315,9 @@ For now, the engine has been reverted to VOSK."""
             return
 
         device_id = self.audio_device_combo.get_active_id()
-        if device_id is None:
+        if device_id is None or device_id == _UNAVAILABLE_AUDIO_DEVICE_ID:
             return
+        self.audio_device_row.set_subtitle(_AUDIO_DEVICE_SUBTITLE)
 
         device_index = int(device_id)
         device_label = self.audio_device_combo.get_active_text()
@@ -10296,6 +10343,12 @@ For now, the engine has been reverted to VOSK."""
         else:
             self.speech_engine.set_audio_device(device_index, device_name)
 
+        # The saved selection changed: the placeholder no longer stands for it, and
+        # re-selecting it would show a source that config and engine are not using.
+        if self._audio_unavailable_position is not None:
+            self.audio_device_combo.remove(self._audio_unavailable_position)
+            self._audio_unavailable_position = None
+
         logger.info(f"Audio device changed to: [{device_index}] {device_name}")
         # Device names are free text ("Mic & Line", "<A2DP>"); escape them for Pango.
         self.audio_test_status.set_markup(
@@ -10319,6 +10372,10 @@ For now, the engine has been reverted to VOSK."""
 
     def _on_test_audio_clicked(self, widget):
         """Handle test audio button click."""
+        if self.audio_device_combo.get_active_id() == _UNAVAILABLE_AUDIO_DEVICE_ID:
+            # Its index may now belong to a different sink; never test that one instead.
+            self.audio_test_status.set_markup("<i>Saved system audio source is unavailable</i>")
+            return
         self._cancel_audio_test()
         cancel = threading.Event()
         self._audio_test_cancel = cancel

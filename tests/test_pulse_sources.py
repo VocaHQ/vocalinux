@@ -20,6 +20,7 @@ from vocalinux.audio.capture import test_audio_input as _run_test_audio_input
 from vocalinux.audio.pipewire import (
     PIPEWIRE_INDEX_BASE,
     PIPEWIRE_INDEX_FLOOR,
+    PipeWireSource,
     is_pipewire_device_index,
 )
 from vocalinux.audio.pulse_sources import (
@@ -828,6 +829,336 @@ class TestAudioStatusMarkup:
             "<span foreground='#c01c28'>✗ Test failed:</span> "
             "Invalid device &lt;hw:0,6&gt; &amp; busy"
         )
+
+
+class TestUnavailableSavedSystemAudio:
+    """A saved system-audio source that is gone is kept, never swapped for the mic."""
+
+    _SAVED = "System audio: USB DAC (alsa_output.usb_dac)"
+
+    def _populate(
+        self,
+        settings_dialog: ModuleType,
+        index: int,
+        name: str,
+        devices: Optional[List[Tuple[int, str, bool]]] = None,
+        resolved: Optional[PipeWireSource] = None,
+    ) -> MagicMock:
+        dialog = MagicMock()
+        dialog.config_manager.get_optional_int.return_value = index
+        dialog.config_manager.get.return_value = name
+        if devices is None:
+            devices = [
+                (0, "Blue Yeti", True),
+                (-2, "System audio: Speakers (alsa_output.pci)", False),
+            ]
+        with (
+            patch.object(settings_dialog, "resolve_pipewire_source", return_value=resolved),
+            patch.object(settings_dialog, "get_pulse_sources", return_value=[]),
+            patch(
+                "vocalinux.speech_recognition.recognition_manager.get_audio_input_devices",
+                return_value=devices,
+            ),
+        ):
+            settings_dialog.SettingsDialog._populate_audio_devices(dialog)
+        return dialog
+
+    def test_unavailable_monitor_is_kept_and_shown(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = self._populate(settings_dialog, -3, self._SAVED)
+        dialog.audio_device_combo.append.assert_any_call(
+            "unavailable", f"Unavailable \u2014 {self._SAVED}"
+        )
+        dialog.audio_device_row.set_subtitle.assert_called_with(
+            settings_dialog._AUDIO_DEVICE_UNAVAILABLE_SUBTITLE
+        )
+        dialog.audio_device_combo.set_active_id.assert_called_with("unavailable")
+        dialog.config_manager.set.assert_not_called()
+        dialog.config_manager.save_settings.assert_not_called()
+        dialog.speech_engine.set_audio_device.assert_not_called()
+
+    def test_index_taken_by_another_sink_is_not_matched(self) -> None:
+        # Two sinks: the saved one (-3) vanished and the ALSA sink now sits at -3.
+        # Matching by index alone would silently select and later save the ALSA sink.
+        settings_dialog = _load_settings_dialog()
+        devices = [
+            (0, "Blue Yeti", True),
+            (-2, "System audio: Speakers (alsa_output.pci)", False),
+            (-3, "System audio: Built-in Audio Analog Stereo", False),
+        ]
+        dialog = self._populate(settings_dialog, -3, self._SAVED, devices)
+        dialog.audio_device_combo.set_active_id.assert_called_with("unavailable")
+        dialog.config_manager.set.assert_not_called()
+        dialog.speech_engine.set_audio_device.assert_not_called()
+
+    def _resolve_with_live_sinks(self, saved_name: str, sinks: List[PipeWireSource]) -> Any:
+        """Run the real PipeWire resolver against ``sinks`` (no pw-dump)."""
+        settings_dialog = _load_settings_dialog()
+        devices = [(0, "Blue Yeti", True)] + [
+            (PIPEWIRE_INDEX_BASE - i, sink.display_name, False) for i, sink in enumerate(sinks)
+        ]
+        with patch("vocalinux.audio.pipewire.get_system_audio_sources", return_value=sinks):
+            return settings_dialog._resolve_audio_device_selection(devices, -3, saved_name)
+
+    def test_renamed_sink_saved_with_node_name_suffix_is_found(self) -> None:
+        # The "(node.name)" suffix is only written when two sinks shared a description.
+        renamed = PipeWireSource("alsa_output.usb_dac", "New DAC", 7, label="New DAC")
+        assert self._resolve_with_live_sinks(self._SAVED, [renamed]) == PIPEWIRE_INDEX_BASE
+
+    def test_renamed_sink_saved_by_description_needs_reselecting(self) -> None:
+        # Config keeps only the display name; after a description change nothing
+        # identifies the sink, so Settings and capture both report it unavailable.
+        renamed = PipeWireSource("vtsnk", "VTestRenamed", 7, label="VTestRenamed")
+        alsa = PipeWireSource("alsa_output.pci", "Built-in Audio", 3, label="Built-in Audio")
+        assert self._resolve_with_live_sinks("System audio: VTestSink", [alsa, renamed]) is None
+
+    def test_renamed_sink_is_matched_by_its_own_name_not_the_first_sink(self) -> None:
+        renamed = PipeWireSource("alsa_output.usb_dac", "New DAC", 7, label="New DAC")
+        alsa = PipeWireSource("alsa_output.pci", "Built-in Audio", 3, label="Built-in Audio")
+        assert self._resolve_with_live_sinks(self._SAVED, [alsa, renamed]) == (
+            PIPEWIRE_INDEX_BASE - 1
+        )
+
+    def test_legacy_default_suffix_still_resolves_a_shared_description(self) -> None:
+        # Two sinks share "USB DAC"; the saved position (-3) picks the second one.
+        # The resolver must see the name without the UI " (default)" suffix.
+        first = PipeWireSource("dac_a", "USB DAC", 3, label="USB DAC (dac_a)")
+        second = PipeWireSource("dac_b", "USB DAC", 7, label="USB DAC (dac_b)")
+        saved = "System audio: USB DAC (default)"
+        assert self._resolve_with_live_sinks(saved, [first, second]) == PIPEWIRE_INDEX_BASE - 1
+
+    def test_resolved_sink_never_matches_a_non_pipewire_entry_with_its_name(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        source = PipeWireSource("alsa_output.usb_dac", "New DAC", 7, label="New DAC")
+        devices = [(4, source.display_name, False), (-2, source.display_name, False)]
+        with patch.object(settings_dialog, "resolve_pipewire_source", return_value=source):
+            assert settings_dialog._resolve_audio_device_selection(devices, -3, self._SAVED) == -2
+
+    def test_system_audio_name_outside_the_pipewire_range_is_not_matched_by_index(
+        self,
+    ) -> None:
+        # The name alone marks it as system audio; index 5 is now a microphone.
+        settings_dialog = _load_settings_dialog()
+        devices = [(5, "Blue Yeti", True)]
+        with patch.object(settings_dialog, "resolve_pipewire_source", return_value=None):
+            assert settings_dialog._resolve_audio_device_selection(devices, 5, self._SAVED) is None
+
+    def test_unnamed_legacy_monitor_matches_the_listed_index_without_a_second_read(
+        self,
+    ) -> None:
+        # No stored name: the listed index is the only identity. Re-reading PipeWire
+        # (here: the sink vanished after the list was built) must not override it.
+        settings_dialog = _load_settings_dialog()
+        devices = [(0, "Blue Yeti", True), (-3, "System audio: USB DAC", False)]
+        with patch("vocalinux.audio.pipewire.get_system_audio_sources", return_value=[]) as read:
+            assert settings_dialog._resolve_audio_device_selection(devices, -3, None) == -3
+        read.assert_not_called()
+
+    def test_unnamed_legacy_monitor_is_kept_with_a_generic_label(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = self._populate(settings_dialog, -3, None)
+        dialog.audio_device_combo.append.assert_any_call(
+            "unavailable", "Unavailable \u2014 System audio"
+        )
+        dialog.audio_device_combo.set_active_id.assert_called_with("unavailable")
+        dialog.config_manager.set.assert_not_called()
+
+    def test_system_audio_name_with_non_pipewire_index_is_kept(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = self._populate(settings_dialog, 5, self._SAVED)
+        dialog.audio_device_combo.set_active_id.assert_called_with("unavailable")
+        dialog.config_manager.set.assert_not_called()
+        dialog.speech_engine.set_audio_device.assert_not_called()
+
+    def test_available_source_resets_the_row_subtitle(self) -> None:
+        # After Refresh finds the source again, the warning subtitle must go away.
+        settings_dialog = _load_settings_dialog()
+        dialog = self._populate(settings_dialog, -2, "System audio: Speakers (alsa_output.pci)")
+        dialog.audio_device_combo.set_active_id.assert_called_with("-2")
+        dialog.audio_device_row.set_subtitle.assert_called_once_with(
+            settings_dialog._AUDIO_DEVICE_SUBTITLE
+        )
+
+    def test_choosing_another_source_restores_the_row_subtitle(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = MagicMock(_initializing=False, _audio_device_names={}, _pulse_source_names={})
+        dialog.audio_device_combo.get_active_id.return_value = "0"
+        dialog.audio_device_combo.get_active_text.return_value = "Blue Yeti"
+        settings_dialog.SettingsDialog._on_audio_device_changed(dialog, None)
+        dialog.audio_device_row.set_subtitle.assert_called_with(
+            settings_dialog._AUDIO_DEVICE_SUBTITLE
+        )
+
+    def test_unavailable_microphone_still_falls_back_to_default(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = self._populate(settings_dialog, 5, "Gone Mic")
+        dialog.audio_device_combo.set_active_id.assert_called_with("-1")
+        dialog.config_manager.set.assert_any_call("audio", "device_index", None)
+        dialog.speech_engine.set_audio_device.assert_called_once_with(None, None)
+
+    def test_selecting_the_placeholder_saves_nothing(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = MagicMock(_initializing=False, _audio_device_names={}, _pulse_source_names={})
+        dialog.audio_device_combo.get_active_id.return_value = "unavailable"
+        settings_dialog.SettingsDialog._on_audio_device_changed(dialog, None)
+        dialog.config_manager.set.assert_not_called()
+        dialog.speech_engine.set_audio_device.assert_not_called()
+
+    def test_test_button_does_not_record_another_source(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = MagicMock()
+        dialog.audio_device_combo.get_active_id.return_value = "unavailable"
+        with patch.object(settings_dialog.threading, "Thread") as thread:
+            settings_dialog.SettingsDialog._on_test_audio_clicked(dialog, None)
+        thread.assert_not_called()
+        dialog.audio_test_status.set_markup.assert_called_with(
+            "<i>Saved system audio source is unavailable</i>"
+        )
+
+    def test_refresh_reports_it_is_still_unavailable(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog = MagicMock()
+        dialog.audio_device_combo.get_active_id.return_value = "unavailable"
+        settings_dialog.SettingsDialog._on_refresh_audio_devices(dialog, None)
+        dialog._populate_audio_devices.assert_called_once_with()
+        dialog.audio_test_status.set_markup.assert_called_with(
+            "<i>Saved system audio source is unavailable</i>"
+        )
+
+
+class _StatefulCombo:
+    """Just enough Gtk.ComboBoxText to replay a selection sequence, emitting "changed"."""
+
+    def __init__(self) -> None:
+        self.rows: List[Tuple[str, str]] = []
+        self.active: Optional[int] = None
+        self.on_changed: Callable[[], None] = lambda: None
+
+    def remove_all(self) -> None:
+        self.rows, self.active = [], None
+
+    def append(self, row_id: str, label: str) -> None:
+        self.rows.append((row_id, label))
+
+    def remove(self, position: int) -> None:
+        active_id = self.get_active_id()
+        del self.rows[position]
+        self.active = next((i for i, row in enumerate(self.rows) if row[0] == active_id), None)
+
+    def set_active_id(self, row_id: str) -> bool:
+        for i, (rid, _label) in enumerate(self.rows):
+            if rid == row_id:
+                self.active = i
+                self.on_changed()
+                return True
+        return False
+
+    def get_active_id(self) -> Optional[str]:
+        return None if self.active is None else self.rows[self.active][0]
+
+    def get_active_text(self) -> Optional[str]:
+        return None if self.active is None else self.rows[self.active][1]
+
+    def set_tooltip_text(self, _text: str) -> None:
+        pass
+
+
+class TestUnavailablePlaceholderAfterChoosingAnotherSource:
+    """Unavailable monitor -> user picks the mic: the old entry must not come back."""
+
+    _MIC_AND_SPEAKERS = [(0, "Blue Yeti", True), (-2, "System audio: Speakers", False)]
+
+    def _wired_dialog(self, settings_dialog: ModuleType) -> Tuple[MagicMock, _StatefulCombo]:
+        """A dialog past initialization whose combo emits "changed" into the real handler."""
+        config: Dict[str, Any] = {"device_index": -3, "device_name": "System audio: USB DAC"}
+        dialog = MagicMock(_initializing=False, _pulse_source_names={}, config=config)
+        dialog.config_manager.get_optional_int.side_effect = lambda _s, k, d=None: config.get(k)
+        dialog.config_manager.get.side_effect = lambda _s, k, d=None: config.get(k)
+        dialog.config_manager.set.side_effect = lambda _s, k, v: config.__setitem__(k, v)
+        combo = dialog.audio_device_combo = _StatefulCombo()
+        combo.on_changed = lambda: settings_dialog.SettingsDialog._on_audio_device_changed(
+            dialog, None
+        )
+        return dialog, combo
+
+    def _populate(
+        self, settings_dialog: ModuleType, dialog: MagicMock, devices: List[Tuple[int, str, bool]]
+    ) -> None:
+        with (
+            patch.object(settings_dialog, "resolve_pipewire_source", return_value=None),
+            patch.object(settings_dialog, "get_pulse_sources", return_value=[]),
+            patch(
+                "vocalinux.speech_recognition.recognition_manager.get_audio_input_devices",
+                return_value=devices,
+            ),
+        ):
+            settings_dialog.SettingsDialog._populate_audio_devices(dialog)
+
+    def test_refresh_keeps_the_placeholder_selected(self) -> None:
+        # Refresh repopulates after initialization, so selecting the placeholder
+        # reaches the change handler; it must not remove the entry it just chose.
+        settings_dialog = _load_settings_dialog()
+        dialog, combo = self._wired_dialog(settings_dialog)
+        self._populate(settings_dialog, dialog, self._MIC_AND_SPEAKERS)
+        assert combo.get_active_id() == "unavailable"
+        assert dialog.config["device_name"] == "System audio: USB DAC"
+
+    def test_a_second_choice_removes_no_real_device(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog, combo = self._wired_dialog(settings_dialog)
+        self._populate(settings_dialog, dialog, self._MIC_AND_SPEAKERS)
+        combo.set_active_id("0")
+        combo.set_active_id("-2")
+        assert [row_id for row_id, _label in combo.rows] == ["-1", "0", "-2"]
+        assert dialog.config["device_index"] == -2
+
+    def test_refresh_after_the_source_returns_forgets_the_old_placeholder(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        dialog, combo = self._wired_dialog(settings_dialog)
+        self._populate(settings_dialog, dialog, self._MIC_AND_SPEAKERS)
+        back = self._MIC_AND_SPEAKERS + [(-3, "System audio: USB DAC", False)]
+        self._populate(settings_dialog, dialog, back)
+        assert combo.get_active_id() == "-3"
+        combo.set_active_id("0")
+        assert [row_id for row_id, _label in combo.rows] == ["-1", "0", "-2", "-3"]
+
+    def test_placeholder_cannot_reselect_a_source_config_does_not_use(self) -> None:
+        settings_dialog = _load_settings_dialog()
+        config = {"device_index": -3, "device_name": "System audio: USB DAC"}
+        engine: Dict[str, Any] = {}
+        dialog = MagicMock(_initializing=True, _pulse_source_names={})
+        dialog.config_manager.get_optional_int.side_effect = lambda _s, k, d=None: config.get(k)
+        dialog.config_manager.get.side_effect = lambda _s, k, d=None: config.get(k)
+        dialog.config_manager.set.side_effect = lambda _s, k, v: config.__setitem__(k, v)
+        dialog.speech_engine.set_audio_device.side_effect = lambda i, n: engine.update(
+            index=i, name=n
+        )
+        combo = dialog.audio_device_combo = _StatefulCombo()
+        combo.on_changed = lambda: settings_dialog.SettingsDialog._on_audio_device_changed(
+            dialog, None
+        )
+        devices = [(0, "Blue Yeti", True), (-2, "System audio: Speakers", False)]
+        with (
+            patch.object(settings_dialog, "resolve_pipewire_source", return_value=None),
+            patch.object(settings_dialog, "get_pulse_sources", return_value=[]),
+            patch(
+                "vocalinux.speech_recognition.recognition_manager.get_audio_input_devices",
+                return_value=devices,
+            ),
+        ):
+            settings_dialog.SettingsDialog._populate_audio_devices(dialog)
+        assert combo.get_active_id() == "unavailable"
+        assert config["device_name"] == "System audio: USB DAC"
+
+        dialog._initializing = False
+        dialog._audio_device_names = {0: "Blue Yeti"}
+        combo.set_active_id("0")
+        assert config == {"device_index": 0, "device_name": "Blue Yeti"}
+        assert engine == {"index": 0, "name": "Blue Yeti"}
+
+        assert combo.set_active_id("unavailable") is False
+        assert combo.get_active_id() == "0"
+        assert "unavailable" not in [row_id for row_id, _label in combo.rows]
 
 
 def _load_settings_dialog() -> ModuleType:
