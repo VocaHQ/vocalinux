@@ -5,6 +5,7 @@ ydotool clipboard-paste path, the existing clipboard content is saved and
 restored ~300 ms after the Ctrl+V keystroke is sent.
 """
 
+import errno
 import os
 import subprocess
 import threading
@@ -1016,6 +1017,47 @@ class TestSensitivePasteCopy(unittest.TestCase):
         obj = _make_injector()
         with patch.object(obj, "_get_clipboard_tools", return_value=[]):
             self.assertFalse(obj.copy_to_clipboard("hi"))
+
+    def test_copy_tries_the_next_tool_when_one_cannot_take_the_text(self) -> None:
+        """Too long for an argument (E2BIG) or not encodable in the locale."""
+        errors = [
+            OSError(errno.E2BIG, "Argument list too long"),
+            UnicodeEncodeError("ascii", "\u00fc", 0, 1, "ordinal not in range(128)"),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                obj = _make_injector()
+                with (
+                    patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy", "xclip"]),
+                    patch.object(obj, "_run_clipboard_command", side_effect=[error, True]) as run,
+                ):
+                    self.assertTrue(obj.copy_to_clipboard("hi"))
+                self.assertEqual(
+                    [call.args[0] for call in run.call_args_list], ["wl-copy", "xclip"]
+                )
+                # The tool itself works, so shorter text may still use it.
+                self.assertIsNot(obj._clipboard_tool_health.get("wl-copy"), False)
+
+    def test_failed_copy_keeps_the_text_out_of_the_log(self) -> None:
+        """wl-copy gets the text as an argument, which these errors print."""
+        cmd = ["wl-copy", "--", "my secret note"]
+        errors = [
+            subprocess.CalledProcessError(1, cmd),
+            subprocess.TimeoutExpired(cmd, 0.35),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                obj = _make_injector()
+                with (
+                    patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+                    patch.object(obj, "_run_clipboard_command", side_effect=error),
+                    self.assertLogs(
+                        "vocalinux.text_injection.text_injector", level="WARNING"
+                    ) as logs,
+                ):
+                    self.assertFalse(obj.copy_to_clipboard("my secret note"))
+                self.assertNotIn("secret", "\n".join(logs.output))
+                self.assertIn("wl-copy", logs.output[0])
 
     def test_probe_reads_help_and_caches(self) -> None:
         obj = _make_injector()

@@ -1632,7 +1632,13 @@ class TextInjector:
                 FileNotFoundError,
             ) as e:
                 self._clipboard_tool_health[tool] = False
-                logger.warning(f"{tool} failed: {e}")
+                # Only the type: the message holds the command, and wl-copy
+                # gets the text as an argument.
+                logger.warning(f"{tool} failed: {type(e).__name__}")
+            except (OSError, UnicodeEncodeError) as e:
+                # This text is too long for an argument or does not fit the
+                # locale. The tool itself may still work for other text.
+                logger.warning(f"{tool} cannot take this text: {type(e).__name__}")
 
         logger.warning(
             "Clipboard copy failed. Install wl-copy (Wayland) or xclip/xsel "
