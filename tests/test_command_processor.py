@@ -121,6 +121,24 @@ class TestCommandProcessor(unittest.TestCase):
             ("Berlin,\n", ["select_paragraph"]),
         )
 
+    def test_multiple_format_modifiers_use_the_last_modifier(self):
+        for phrase in ("capitalize uppercase", "capitalize all caps", "lowercase uppercase"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.processor.process_text(phrase + " berlin"), ("BERLIN", []))
+
+    def test_case_insensitive_format_command_uses_its_matched_action(self):
+        self.assertEqual(self.processor.process_text("capıtalize berlin"), ("Berlin", []))
+
+    def test_formatted_text_before_editing_commands(self):
+        cases = [
+            ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
+            ("meeting notes uppercase. Delete that.", "", ["delete_last"]),
+            ("Capitalize berlin period. Select paragraph.", "Berlin.", ["select_paragraph"]),
+        ]
+        for spoken, expected, actions in cases:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(self.processor.process_text(spoken), (expected, actions))
+
     def test_combined_commands(self):
         """Test combinations of different command types."""
         test_cases = [

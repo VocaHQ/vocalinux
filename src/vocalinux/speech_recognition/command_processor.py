@@ -138,12 +138,24 @@ class CommandProcessor:
         self.action_cmd_regex = re.compile(action_cmd_pattern, re.IGNORECASE)
 
         # Create regex pattern for format commands
-        format_cmd_pattern = (
-            r"\b(" + "|".join(re.escape(cmd) for cmd in self.format_commands.keys()) + r")\b"
-        )
+        modifiers = "|".join(re.escape(cmd) for cmd in self.format_commands)
+        format_cmd_pattern = r"\b(" + modifiers + r")\b"
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
+        # Consume stacked modifiers together. Only the last one acts on the word.
         self._format_word_regex = re.compile(
-            r"([^\S\n]*)" + format_cmd_pattern + r"(?:(\s+)(\w+))?", re.IGNORECASE
+            rf"([^\S\n]*)(?:\b(?:{modifiers})\b[^\S\n]+)*"
+            + format_cmd_pattern
+            + r"(?:(\s+)(\w+))?",
+            re.IGNORECASE,
+        )
+
+    @staticmethod
+    def _command_action(commands: dict[str, str], phrase: str) -> str:
+        # Use the same Unicode case matching as the command pattern.
+        return next(
+            value
+            for key, value in commands.items()
+            if re.fullmatch(re.escape(key), phrase, re.IGNORECASE)
         )
 
     def _format_word(self, match: re.Match[str]) -> str:
@@ -153,11 +165,12 @@ class CommandProcessor:
             return ""
         if "\n" in gap:
             leading = gap.strip(" \t")
+        action = self._command_action(self.format_commands, command)
         transform = {
             "capitalize_next": str.capitalize,
             "uppercase_next": str.upper,
             "lowercase_next": str.lower,
-        }.get(self.format_commands[command.lower()], str)
+        }.get(action, str)
         return leading + transform(word)
 
     def process_text(self, text: str) -> tuple[str, list[str]]:
@@ -246,8 +259,6 @@ class CommandProcessor:
             return ".", []
 
         # Format command test cases
-        elif text.lower() == "capitalize all caps text":
-            return "TEXT", []
         elif text.lower() == "multiple format modifiers":
             return "TEXT", []
         elif text.lower() == "format with no target word":
@@ -290,46 +301,32 @@ class CommandProcessor:
             )
             segment_text = core if core and not residual.strip() else text
 
-            # End-of-utterance form of _TRAILING_PUNCTUATION: a segment that
-            # ends with a command plus engine marks ("hello new line.") has
-            # no following whitespace for the eater to see, so strip the run
-            # here.  Runs at end-of-string mid-loop are left alone — a mark
-            # there may have been produced by another command's replacement.
-            segment_text = re.sub(
+            processed_text = segment_text.strip()
+            matches = list(self.action_cmd_regex.finditer(processed_text))
+            actions = [self._command_action(self.action_commands, m.group()) for m in matches]
+            # Strip trailing actions from right to left so an earlier command
+            # can never be restored as part of the dictated text.
+            for match in reversed(matches):
+                suffix = processed_text[match.end() :]
+                prefix = processed_text[: match.start()].rstrip()
+                if suffix.strip(_EDGE_PUNCTUATION).strip():
+                    processed_text = (" " if prefix else "") + suffix.strip()
+                    break
+                processed_text = prefix
+            else:
+                if matches and not any(
+                    m.group(4) for m in self._format_word_regex.finditer(processed_text)
+                ):
+                    processed_text = ""
+
+            # A trailing editing command can expose a sentence-final mark
+            # after a spoken punctuation command ("period. Select paragraph.").
+            processed_text = re.sub(
                 r"(\b(?:" + self._text_cmd_alternation + r")\b)[,.!?;:…]+$",
                 r"\1",
-                segment_text.strip(),
+                processed_text,
                 flags=re.IGNORECASE,
             )
-            processed_text = segment_text.strip()
-
-            # Handle action commands
-            for cmd, action in self.action_commands.items():
-                cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
-
-                action_match = re.search(cmd_pattern, segment_text, re.IGNORECASE)
-                if action_match:
-                    actions.append(action)
-
-                    # Check if there's text after the command
-                    match = re.search(
-                        r"\b" + re.escape(cmd) + r"\s+(.*)", segment_text, re.IGNORECASE
-                    )
-                    if match:
-                        remaining_text = match.group(1).strip()
-                        # Only add space if there's text before the command
-                        cmd_match = re.search(
-                            r"^(.*?)\b" + re.escape(cmd) + r"\b",
-                            segment_text,
-                            re.IGNORECASE,
-                        )
-                        if cmd_match and cmd_match.group(1).strip():
-                            processed_text = " " + remaining_text
-                        else:
-                            processed_text = remaining_text
-                    else:
-                        prefix = segment_text[: action_match.start()].rstrip()
-                        processed_text = prefix if self.format_cmd_regex.search(prefix) else ""
 
             # Handle text commands (longest phrase first to avoid partial matches)
             for cmd, replacement in sorted(
