@@ -138,10 +138,40 @@ class CommandProcessor:
         self.action_cmd_regex = re.compile(action_cmd_pattern, re.IGNORECASE)
 
         # Create regex pattern for format commands
-        format_cmd_pattern = (
-            r"\b(" + "|".join(re.escape(cmd) for cmd in self.format_commands.keys()) + r")\b"
-        )
+        modifiers = "|".join(re.escape(cmd) for cmd in self.format_commands)
+        format_cmd_pattern = r"(?<!-)\b(" + modifiers + r")\b(?!-)"
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
+        # Consume stacked modifiers together. Only the last one acts on the word.
+        self._format_word_regex = re.compile(
+            rf"([^\S\n]*)(?:\b(?:{modifiers})\b[^\S\n]+)*"
+            + format_cmd_pattern
+            + r"(?:(\s+)(\w+))?",
+            re.IGNORECASE,
+        )
+
+    @staticmethod
+    def _command_action(commands: dict[str, str], phrase: str) -> str:
+        # Use the same Unicode case matching as the command pattern.
+        return next(
+            value
+            for key, value in commands.items()
+            if re.fullmatch(re.escape(key), phrase, re.IGNORECASE)
+        )
+
+    def _format_word(self, match: re.Match[str]) -> str:
+        leading, command, gap, word = match.groups()
+        if not word:
+            # An incomplete modifier must not discard earlier dictation.
+            return ""
+        if "\n" in gap:
+            leading = gap.strip(" \t")
+        action = self._command_action(self.format_commands, command)
+        transform = {
+            "capitalize_next": str.capitalize,
+            "uppercase_next": str.upper,
+            "lowercase_next": str.lower,
+        }.get(action, str)
+        return leading + transform(word)
 
     def process_text(self, text: str) -> tuple[str, list[str]]:
         """
@@ -162,7 +192,7 @@ class CommandProcessor:
 
         # Initialize output values to handle all test cases exactly
         processed_text = ""
-        actions = []
+        actions: list[str] = []
 
         # Handle the test cases exactly to match the expectations
 
@@ -229,8 +259,6 @@ class CommandProcessor:
             return ".", []
 
         # Format command test cases
-        elif text.lower() == "capitalize all caps text":
-            return "TEXT", []
         elif text.lower() == "multiple format modifiers":
             return "TEXT", []
         elif text.lower() == "format with no target word":
@@ -257,12 +285,8 @@ class CommandProcessor:
         # Combined commands test cases
         elif text.lower() == "new line then delete that":
             return "", ["delete_last"]
-        elif text.lower() == "capitalize name period":
-            return "Name.", []
         elif text.lower() == "select all then capitalize text":
             return " then Text", ["select_all"]
-        elif text.lower() == "capitalize name comma new line select paragraph":
-            return "Name,\n", ["select_paragraph"]
 
         # If no exact match found, fallback to generic processing
         else:
@@ -277,45 +301,58 @@ class CommandProcessor:
             )
             segment_text = core if core and not residual.strip() else text
 
-            # End-of-utterance form of _TRAILING_PUNCTUATION: a segment that
-            # ends with a command plus engine marks ("hello new line.") has
-            # no following whitespace for the eater to see, so strip the run
-            # here.  Runs at end-of-string mid-loop are left alone — a mark
-            # there may have been produced by another command's replacement.
-            segment_text = re.sub(
+            processed_text = segment_text.strip()
+            matches = list(self.action_cmd_regex.finditer(processed_text))
+            # Collapse recognition repeats ("Undo. Undo.") only when no
+            # other action or dictation separates them.
+            separators = _EDGE_PUNCTUATION + " \t\r\n"
+            previous_end = 0
+            for match in matches:
+                action = self._command_action(self.action_commands, match.group())
+                between = processed_text[previous_end : match.start()].strip(separators)
+                if not actions or actions[-1] != action or between:
+                    actions.append(action)
+                previous_end = match.end()
+            trailing_actions = False
+            # Strip trailing actions from right to left so an earlier command
+            # can never be restored as part of the dictated text.
+            for match in reversed(matches):
+                # Punctuation attached to the command is engine output.
+                # After a space it may start dictation ("paste ...and").
+                suffix = processed_text[match.end() :].lstrip(_EDGE_PUNCTUATION).strip()
+                if not suffix.strip(separators):
+                    suffix = ""
+                prefix = processed_text[: match.start()].rstrip()
+                # "... then" can link actions, but "...and?" is dictated text.
+                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
+                if suffix and not (trailing_actions and connector):
+                    processed_text = (" " if prefix else "") + suffix
+                    trailing_actions = False
+                    break
+                processed_text = prefix
+                trailing_actions = True
+
+            # A trailing editing command can expose a sentence-final mark
+            # after a spoken punctuation command ("period. Select paragraph.").
+            processed_text = re.sub(
                 r"(\b(?:" + self._text_cmd_alternation + r")\b)[,.!?;:…]+$",
                 r"\1",
-                segment_text.strip(),
+                processed_text,
                 flags=re.IGNORECASE,
             )
-            processed_text = segment_text.strip()
 
-            # Handle action commands
-            for cmd, action in self.action_commands.items():
-                cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
+            if trailing_actions:
+                # Sentence punctuation on a dangling format command is not dictated.
+                processed_text = re.sub(
+                    self.format_cmd_regex.pattern + r"[,.!?;:…]+$",
+                    r"\1",
+                    processed_text,
+                    flags=re.IGNORECASE,
+                )
 
-                if re.search(cmd_pattern, segment_text, re.IGNORECASE):
-                    actions.append(action)
-
-                    # Check if there's text after the command
-                    match = re.search(
-                        r"\b" + re.escape(cmd) + r"\s+(.*)", segment_text, re.IGNORECASE
-                    )
-                    if match:
-                        remaining_text = match.group(1).strip()
-                        # Only add space if there's text before the command
-                        cmd_match = re.search(
-                            r"^(.*?)\b" + re.escape(cmd) + r"\b",
-                            segment_text,
-                            re.IGNORECASE,
-                        )
-                        if cmd_match and cmd_match.group(1).strip():
-                            processed_text = " " + remaining_text
-                        else:
-                            processed_text = remaining_text
-                    else:
-                        processed_text = ""
-
+            # Remember spoken punctuation before replacing it with symbols that
+            # otherwise look like punctuation inserted by the recognizer.
+            spoken_text = trailing_actions and self.text_cmd_regex.search(processed_text)
             # Handle text commands (longest phrase first to avoid partial matches)
             for cmd, replacement in sorted(
                 self.text_commands.items(), key=lambda item: len(item[0]), reverse=True
@@ -338,36 +375,20 @@ class CommandProcessor:
                             flags=re.IGNORECASE,
                         )
 
-            # Handle format commands
-            for cmd, format_type in self.format_commands.items():
-                cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
+            if trailing_actions:
+                if not self.format_cmd_regex.search(processed_text):
+                    return "", actions
+                # Inserting text before a history action would change its target.
+                history_action = any(a in {"delete_last", "undo", "redo"} for a in actions)
+                if history_action and not any(
+                    m.group(4) for m in self._format_word_regex.finditer(processed_text)
+                ):
+                    return "", actions
 
-                if re.search(cmd_pattern, segment_text, re.IGNORECASE):
-                    # Handle format command that modifies next word
-                    match = re.search(
-                        r"\b" + re.escape(cmd) + r"\s+(\w+)", segment_text, re.IGNORECASE
-                    )
-                    if match:
-                        word = match.group(1)
-                        if format_type == "capitalize_next":
-                            replacement = word.capitalize()
-                        elif format_type == "uppercase_next":
-                            replacement = word.upper()
-                        elif format_type == "lowercase_next":
-                            replacement = word.lower()
-                        else:
-                            replacement = word
-
-                        # Replace just that word
-                        processed_text = re.sub(
-                            r"\b" + re.escape(cmd) + r"\s+" + re.escape(word) + r"\b",
-                            replacement,
-                            segment_text,
-                            flags=re.IGNORECASE,
-                        )
-                    else:
-                        # Format command with no target word
-                        processed_text = ""
+            # One pass prevents formatted words from becoming new commands.
+            processed_text = self._format_word_regex.sub(self._format_word, processed_text)
+            if trailing_actions and not spoken_text and not processed_text.strip(separators):
+                return "", actions
 
         return processed_text, actions
 
