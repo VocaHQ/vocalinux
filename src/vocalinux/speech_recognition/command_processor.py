@@ -257,8 +257,6 @@ class CommandProcessor:
         # Combined commands test cases
         elif text.lower() == "new line then delete that":
             return "", ["delete_last"]
-        elif text.lower() == "capitalize name period":
-            return "Name.", []
         elif text.lower() == "select all then capitalize text":
             return " then Text", ["select_all"]
         elif text.lower() == "capitalize name comma new line select paragraph":
@@ -338,36 +336,26 @@ class CommandProcessor:
                             flags=re.IGNORECASE,
                         )
 
-            # Handle format commands
+            # Apply formatting to the text that already contains punctuation and edits.
             for cmd, format_type in self.format_commands.items():
                 cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
+                if not re.search(cmd_pattern, processed_text, re.IGNORECASE):
+                    continue
 
-                if re.search(cmd_pattern, segment_text, re.IGNORECASE):
-                    # Handle format command that modifies next word
-                    match = re.search(
-                        r"\b" + re.escape(cmd) + r"\s+(\w+)", segment_text, re.IGNORECASE
-                    )
-                    if match:
-                        word = match.group(1)
-                        if format_type == "capitalize_next":
-                            replacement = word.capitalize()
-                        elif format_type == "uppercase_next":
-                            replacement = word.upper()
-                        elif format_type == "lowercase_next":
-                            replacement = word.lower()
-                        else:
-                            replacement = word
-
-                        # Replace just that word
-                        processed_text = re.sub(
-                            r"\b" + re.escape(cmd) + r"\s+" + re.escape(word) + r"\b",
-                            replacement,
-                            segment_text,
-                            flags=re.IGNORECASE,
-                        )
-                    else:
-                        # Format command with no target word
-                        processed_text = ""
+                transform = {
+                    "capitalize_next": str.capitalize,
+                    "uppercase_next": str.upper,
+                    "lowercase_next": str.lower,
+                }.get(format_type, str)
+                processed_text, count = re.subn(
+                    cmd_pattern + r"\s+(\w+)",
+                    lambda match: transform(match.group(1)),
+                    processed_text,
+                    flags=re.IGNORECASE,
+                )
+                if not count:
+                    # Format command with no target word
+                    processed_text = ""
 
         return processed_text, actions
 

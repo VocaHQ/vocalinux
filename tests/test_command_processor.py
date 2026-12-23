@@ -110,6 +110,10 @@ class TestCommandProcessor(unittest.TestCase):
             ("new line then delete that", "", ["delete_last"]),
             # Format + Text
             ("capitalize name period", "Name.", []),
+            ("capitalize berlin period", "Berlin.", []),
+            ("uppercase api question mark", "API?", []),
+            ("capitalize paris and uppercase uk period", "Paris and UK.", []),
+            ("capitalize london and capitalize paris period", "London and Paris.", []),
             # Action + Format
             ("select all then capitalize text", " then Text", ["select_all"]),
             # Complex combination
