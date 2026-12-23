@@ -1038,6 +1038,21 @@ class TestSensitivePasteCopy(unittest.TestCase):
                 # The tool itself works, so shorter text may still use it.
                 self.assertIsNot(obj._clipboard_tool_health.get("wl-copy"), False)
 
+    def test_dictation_is_not_typed_when_the_paste_copy_cannot_take_the_text(self) -> None:
+        """Typing instead would scramble the text on non-US layouts."""
+        obj = _make_injector()
+        with (
+            patch.object(obj, "_read_clipboard", return_value="before"),
+            patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+            patch.object(
+                obj,
+                "_run_clipboard_command",
+                side_effect=OSError(errno.E2BIG, "Argument list too long"),
+            ),
+            self.assertRaises(OSError),
+        ):
+            obj._inject_via_clipboard_paste("hi")
+
     def test_failed_copy_keeps_the_text_out_of_the_log(self) -> None:
         """wl-copy gets the text as an argument, which these errors print."""
         cmd = ["wl-copy", "--", "my secret note"]
