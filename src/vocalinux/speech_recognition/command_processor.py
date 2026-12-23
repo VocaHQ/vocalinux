@@ -139,7 +139,7 @@ class CommandProcessor:
 
         # Create regex pattern for format commands
         modifiers = "|".join(re.escape(cmd) for cmd in self.format_commands)
-        format_cmd_pattern = r"\b(" + modifiers + r")\b"
+        format_cmd_pattern = r"(?<!-)\b(" + modifiers + r")\b(?!-)"
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
         # Consume stacked modifiers together. Only the last one acts on the word.
         self._format_word_regex = re.compile(
@@ -303,21 +303,24 @@ class CommandProcessor:
 
             processed_text = segment_text.strip()
             matches = list(self.action_cmd_regex.finditer(processed_text))
-            actions = [self._command_action(self.action_commands, m.group()) for m in matches]
+            # Recognition may repeat an action ("Undo. Undo."). Dispatch it once.
+            actions = list(
+                dict.fromkeys(
+                    self._command_action(self.action_commands, m.group()) for m in matches
+                )
+            )
+            trailing_actions = False
             # Strip trailing actions from right to left so an earlier command
             # can never be restored as part of the dictated text.
             for match in reversed(matches):
-                suffix = processed_text[match.end() :]
+                suffix = processed_text[match.end() :].lstrip(_EDGE_PUNCTUATION).strip()
                 prefix = processed_text[: match.start()].rstrip()
-                if suffix.strip(_EDGE_PUNCTUATION).strip():
-                    processed_text = (" " if prefix else "") + suffix.strip()
+                if suffix and not (trailing_actions and suffix.lower() in {"and", "then"}):
+                    processed_text = (" " if prefix else "") + suffix
+                    trailing_actions = False
                     break
                 processed_text = prefix
-            else:
-                if matches and not any(
-                    m.group(4) for m in self._format_word_regex.finditer(processed_text)
-                ):
-                    processed_text = ""
+                trailing_actions = True
 
             # A trailing editing command can expose a sentence-final mark
             # after a spoken punctuation command ("period. Select paragraph.").
@@ -349,6 +352,13 @@ class CommandProcessor:
                             processed_text,
                             flags=re.IGNORECASE,
                         )
+
+            # Punctuation and line breaks are not targets for a modifier.
+            # Check only after substituting spoken text commands.
+            if trailing_actions and not any(
+                m.group(4) for m in self._format_word_regex.finditer(processed_text)
+            ):
+                return "", actions
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)

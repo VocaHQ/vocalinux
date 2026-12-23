@@ -110,6 +110,7 @@ class TestCommandProcessor(unittest.TestCase):
             ("no capitalize spaces between words", "no Spaces between words"),
             ("no lowercase spaces", "no spaces"),
             ("meeting notes uppercase", "meeting notes"),
+            ("capitalize uppercase-only labels", "Uppercase-only labels"),
         ]
         for spoken, expected in cases:
             with self.subTest(spoken=spoken):
@@ -133,6 +134,11 @@ class TestCommandProcessor(unittest.TestCase):
         cases = [
             ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
             ("meeting notes uppercase. Delete that.", "", ["delete_last"]),
+            ("meeting notes uppercase period delete that", "", ["delete_last"]),
+            ("meeting notes uppercase new line delete that", "", ["delete_last"]),
+            ("Undo. Undo.", "", ["undo"]),
+            ("Select all, then capitalize berlin.", "then Berlin.", ["select_all"]),
+            ("capitalize berlin select all and copy", "Berlin", ["select_all", "copy"]),
             ("Capitalize berlin period. Select paragraph.", "Berlin.", ["select_paragraph"]),
         ]
         for spoken, expected, actions in cases:
