@@ -31,6 +31,8 @@ description: |
   Sandbox notes:
     - Global hotkeys need: sudo snap connect vocalinux:raw-input
       and sudo snap connect vocalinux:hardware-observe
+      Your user also has to be in the input group:
+      sudo usermod -a -G input $USER, then log out and back in.
     - Native Wayland typing uses the RemoteDesktop portal: the compositor
       asks once on first dictation. The snap ships no uinput plug and no
       ydotool; the Store denied the super-privileged grant.

@@ -104,6 +104,8 @@ class KeyboardShortcutManager:
             logger.warning("Global hotkeys read /dev/input (evdev). Connect once:")
             logger.warning("  sudo snap connect vocalinux:raw-input")
             logger.warning("  sudo snap connect vocalinux:hardware-observe")
+            logger.warning("Your user also has to be in the 'input' group (then log out/in):")
+            logger.warning("  sudo usermod -a -G input $USER")
             logger.warning("Then restart Vocalinux. Until then, use the system tray.")
             logger.warning("=" * 60)
             return

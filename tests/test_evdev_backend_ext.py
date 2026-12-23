@@ -816,6 +816,34 @@ class TestEvdevKeyboardBackendPermissionHint:
         assert "raw-input" in result
         assert "hardware-observe" in result
 
+    @pytest.mark.parametrize(
+        "connected, expected, unexpected",
+        [
+            ({"raw-input", "hardware-observe"}, "usermod -a -G input", "snap connect"),
+            ({"raw-input"}, "snap connect vocalinux:hardware-observe", "usermod"),
+            ({"hardware-observe"}, "snap connect vocalinux:raw-input", "usermod"),
+        ],
+    )
+    @patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False)
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices")
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice")
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.subprocess.run")
+    def test_permission_hint_snap_checks_the_plugs(
+        self, mock_run, mock_input_device, mock_find_devices, connected, expected, unexpected
+    ):
+        """With both plugs connected, the cause left is the input group (#1084)."""
+        mock_run.side_effect = lambda cmd, **_: MagicMock(returncode=int(cmd[-1] not in connected))
+        mock_find_devices.return_value = ["/dev/input/event0"]
+        mock_input_device.side_effect = OSError(errno.EACCES, "Permission denied")
+
+        result = EvdevKeyboardBackend().get_permission_hint()
+
+        assert result is not None
+        assert expected in result
+        assert unexpected not in result
+        assert mock_run.call_args_list[0].args[0] == ["snapctl", "is-connected", "raw-input"]
+
 
 class TestEvdevKeyboardBackendStart:
     """Test start() method."""

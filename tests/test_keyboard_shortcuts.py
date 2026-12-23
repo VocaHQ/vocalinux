@@ -382,6 +382,7 @@ class TestKeyboardShortcuts(unittest.TestCase):
         messages = " ".join(str(call) for call in mock_logger.warning.call_args_list)
         self.assertIn("raw-input", messages)
         self.assertIn("hardware-observe", messages)
+        self.assertIn("usermod -a -G input", messages)
 
 
 class TestPynputBackend(unittest.TestCase):
