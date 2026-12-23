@@ -317,7 +317,11 @@ class CommandProcessor:
             # Strip trailing actions from right to left so an earlier command
             # can never be restored as part of the dictated text.
             for match in reversed(matches):
-                suffix = processed_text[match.end() :].lstrip(separators)
+                # Punctuation attached to the command is engine output.
+                # After a space it may start dictation ("paste ...and").
+                suffix = processed_text[match.end() :].lstrip(_EDGE_PUNCTUATION).strip()
+                if not suffix.strip(separators):
+                    suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
                 if suffix and not (trailing_actions and suffix.lower() in {"and", "then"}):
                     processed_text = (" " if prefix else "") + suffix
@@ -360,15 +364,17 @@ class CommandProcessor:
             if trailing_actions:
                 if not self.format_cmd_regex.search(processed_text):
                     return "", actions
-                # An unfinished modifier must not create a new deletion
-                # target. Other actions can still use the preceding text.
-                if "delete_last" in actions and not any(
+                # Inserting text before a history action would change its target.
+                history_action = any(a in {"delete_last", "undo", "redo"} for a in actions)
+                if history_action and not any(
                     m.group(4) for m in self._format_word_regex.finditer(processed_text)
                 ):
                     return "", actions
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)
+            if trailing_actions and not processed_text.strip(separators):
+                return "", actions
 
         return processed_text, actions
 
