@@ -637,6 +637,7 @@ class SpeechRecognitionManager:
         self.whispercpp_n_threads = cast(Optional[int], kwargs.get("whispercpp_n_threads", None))
         self._whispercpp_effective_threads: Optional[int] = None
         self.whispercpp_gpu_device = kwargs.get("whispercpp_gpu_device", None)
+        self._whispercpp_requested_gpu_device = 0
         self._whispercpp_failed_gpu_devices: set[int] = set()
 
         # Remote API settings
@@ -1836,6 +1837,9 @@ class SpeechRecognitionManager:
                     "Falling back to default device."
                 )
 
+        # Without context_params the selection is lost and whisper.cpp opens GPU 0.
+        used_context_params = compatible_kwargs.get("context_params", {})
+        self._whispercpp_requested_gpu_device = used_context_params.get("gpu_device", 0)
         try:
             return Model(model_path, **compatible_kwargs)
         except (TypeError, AttributeError) as exc:
@@ -1851,6 +1855,7 @@ class SpeechRecognitionManager:
                     f"Falling back to default device. Error: {exc}"
                 )
                 compatible_kwargs.pop("context_params")
+                self._whispercpp_requested_gpu_device = 0
                 return Model(model_path, **compatible_kwargs)
             raise
 
@@ -2065,7 +2070,6 @@ class SpeechRecognitionManager:
                 model_path,
                 model_kwargs,
                 ComputeBackend.CPU,
-                gpu_device=selected_gpu_device,
             )
             runtime_info = detect_cpu_info()
 
@@ -2133,7 +2137,6 @@ class SpeechRecognitionManager:
         model_path: str,
         model_kwargs: dict[str, object],
         cpu_backend: str,
-        gpu_device: Optional[int] = None,
     ) -> str:
         """Handle GPU backend failure by falling back to CPU.
 
@@ -2142,7 +2145,6 @@ class SpeechRecognitionManager:
             model_path: Path to the GGML model file.
             model_kwargs: Dict of keyword arguments for pywhispercpp.Model.
             cpu_backend: The CPU ComputeBackend enum value.
-            gpu_device: Index of the GPU that failed (None means the default, 0).
 
         Returns:
             The backend that was actually used.
@@ -2159,7 +2161,7 @@ class SpeechRecognitionManager:
         if not gpu_incompatible:
             raise error
 
-        self._whispercpp_failed_gpu_devices.add(gpu_device or 0)
+        self._whispercpp_failed_gpu_devices.add(self._whispercpp_requested_gpu_device)
         logger.warning(f"Vulkan GPU initialization failed: {error}. Falling back to CPU backend.")
         # Force CPU backend by disabling GPU backends
         os.environ["GGML_VULKAN"] = "0"
