@@ -142,6 +142,23 @@ class CommandProcessor:
             r"\b(" + "|".join(re.escape(cmd) for cmd in self.format_commands.keys()) + r")\b"
         )
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
+        self._format_word_regex = re.compile(
+            r"([^\S\n]*)" + format_cmd_pattern + r"(?:(\s+)(\w+))?", re.IGNORECASE
+        )
+
+    def _format_word(self, match: re.Match[str]) -> str:
+        leading, command, gap, word = match.groups()
+        if not word:
+            # An incomplete modifier must not discard earlier dictation.
+            return ""
+        if "\n" in gap:
+            leading = gap.strip(" \t")
+        transform = {
+            "capitalize_next": str.capitalize,
+            "uppercase_next": str.upper,
+            "lowercase_next": str.lower,
+        }.get(self.format_commands[command.lower()], str)
+        return leading + transform(word)
 
     def process_text(self, text: str) -> tuple[str, list[str]]:
         """
@@ -259,8 +276,6 @@ class CommandProcessor:
             return "", ["delete_last"]
         elif text.lower() == "select all then capitalize text":
             return " then Text", ["select_all"]
-        elif text.lower() == "capitalize name comma new line select paragraph":
-            return "Name,\n", ["select_paragraph"]
 
         # If no exact match found, fallback to generic processing
         else:
@@ -292,7 +307,8 @@ class CommandProcessor:
             for cmd, action in self.action_commands.items():
                 cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
 
-                if re.search(cmd_pattern, segment_text, re.IGNORECASE):
+                action_match = re.search(cmd_pattern, segment_text, re.IGNORECASE)
+                if action_match:
                     actions.append(action)
 
                     # Check if there's text after the command
@@ -312,7 +328,8 @@ class CommandProcessor:
                         else:
                             processed_text = remaining_text
                     else:
-                        processed_text = ""
+                        prefix = segment_text[: action_match.start()].rstrip()
+                        processed_text = prefix if self.format_cmd_regex.search(prefix) else ""
 
             # Handle text commands (longest phrase first to avoid partial matches)
             for cmd, replacement in sorted(
@@ -336,26 +353,8 @@ class CommandProcessor:
                             flags=re.IGNORECASE,
                         )
 
-            # Apply formatting to the text that already contains punctuation and edits.
-            for cmd, format_type in self.format_commands.items():
-                cmd_pattern = r"\b" + re.escape(cmd) + r"\b"
-                if not re.search(cmd_pattern, processed_text, re.IGNORECASE):
-                    continue
-
-                transform = {
-                    "capitalize_next": str.capitalize,
-                    "uppercase_next": str.upper,
-                    "lowercase_next": str.lower,
-                }.get(format_type, str)
-                processed_text, count = re.subn(
-                    cmd_pattern + r"\s+(\w+)",
-                    lambda match: transform(match.group(1)),
-                    processed_text,
-                    flags=re.IGNORECASE,
-                )
-                if not count:
-                    # Format command with no target word
-                    processed_text = ""
+            # One pass prevents formatted words from becoming new commands.
+            processed_text = self._format_word_regex.sub(self._format_word, processed_text)
 
         return processed_text, actions
 

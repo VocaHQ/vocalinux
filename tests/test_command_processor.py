@@ -103,6 +103,24 @@ class TestCommandProcessor(unittest.TestCase):
             self.assertEqual(result, expected_output)
             self.assertEqual(actions, expected_actions)
 
+    def test_formatting_preserves_dictation_and_line_breaks(self):
+        cases = [
+            ("meeting notes capitalize period", "meeting notes."),
+            ("notes uppercase new line next steps", "notes\nNEXT steps"),
+            ("no capitalize spaces between words", "no Spaces between words"),
+            ("no lowercase spaces", "no spaces"),
+            ("meeting notes uppercase", "meeting notes"),
+        ]
+        for spoken, expected in cases:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(self.processor.process_text(spoken), (expected, []))
+
+    def test_formatting_before_a_trailing_action(self):
+        self.assertEqual(
+            self.processor.process_text("capitalize berlin comma new line select paragraph"),
+            ("Berlin,\n", ["select_paragraph"]),
+        )
+
     def test_combined_commands(self):
         """Test combinations of different command types."""
         test_cases = [
