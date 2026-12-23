@@ -637,6 +637,7 @@ class SpeechRecognitionManager:
         self.whispercpp_n_threads = cast(Optional[int], kwargs.get("whispercpp_n_threads", None))
         self._whispercpp_effective_threads: Optional[int] = None
         self.whispercpp_gpu_device = kwargs.get("whispercpp_gpu_device", None)
+        self._whispercpp_failed_gpu_devices: set[int] = set()
 
         # Remote API settings
         self.remote_api_url = kwargs.get("remote_api_url", "")
@@ -1980,6 +1981,18 @@ class SpeechRecognitionManager:
                 actual_gpu_backend,
             )
 
+        # ggml keeps the half-initialized device after a failed load, and using
+        # it again in the same process segfaults.
+        if (
+            runtime_backend != ComputeBackend.CPU
+            and (selected_gpu_device or 0) in self._whispercpp_failed_gpu_devices
+        ):
+            logger.warning("%s failed to initialize earlier; using CPU", runtime_info)
+            use_gpu = False
+            selected_gpu_device = None
+            runtime_backend = ComputeBackend.CPU
+            runtime_info = detect_cpu_info()
+
         logger.info(
             "whisper.cpp requesting %s backend: %s",
             get_backend_display_name(runtime_backend),
@@ -2022,7 +2035,11 @@ class SpeechRecognitionManager:
             )
         except RuntimeError as model_error:
             loaded_backend = self._handle_gpu_fallback(
-                model_error, model_path, model_kwargs, ComputeBackend.CPU
+                model_error,
+                model_path,
+                model_kwargs,
+                ComputeBackend.CPU,
+                gpu_device=selected_gpu_device,
             )
             runtime_info = detect_cpu_info()
 
@@ -2090,6 +2107,7 @@ class SpeechRecognitionManager:
         model_path: str,
         model_kwargs: dict[str, object],
         cpu_backend: str,
+        gpu_device: Optional[int] = None,
     ) -> str:
         """Handle GPU backend failure by falling back to CPU.
 
@@ -2098,6 +2116,7 @@ class SpeechRecognitionManager:
             model_path: Path to the GGML model file.
             model_kwargs: Dict of keyword arguments for pywhispercpp.Model.
             cpu_backend: The CPU ComputeBackend enum value.
+            gpu_device: Index of the GPU that failed (None means the default, 0).
 
         Returns:
             The backend that was actually used.
@@ -2114,6 +2133,7 @@ class SpeechRecognitionManager:
         if not gpu_incompatible:
             raise error
 
+        self._whispercpp_failed_gpu_devices.add(gpu_device or 0)
         logger.warning(f"Vulkan GPU initialization failed: {error}. Falling back to CPU backend.")
         _show_notification(
             "Vocalinux: GPU Fallback",
@@ -2127,7 +2147,11 @@ class SpeechRecognitionManager:
         cpu_thread_count = self._whispercpp_cpu_thread_count()
         cpu_model_kwargs["n_threads"] = cpu_thread_count
         self._whispercpp_effective_threads = cpu_thread_count
-        self.model = self._load_model_with_compatible_params(model_path, cpu_model_kwargs)
+        # whisper.cpp defaults to use_gpu=True, and the variables above do not
+        # change that.
+        self.model = self._load_model_with_compatible_params(
+            model_path, cpu_model_kwargs, use_gpu=False
+        )
         logger.info("Reloaded on CPU with n_threads=%d", cpu_thread_count)
         logger.info("Successfully loaded model with CPU backend")
         return cpu_backend

@@ -1303,6 +1303,58 @@ class TestWhispercppInitialization(unittest.TestCase):
                 )
                 self.assertEqual(manager._whispercpp_effective_threads, expected_threads[-1])
 
+    def test_cpu_fallback_keeps_the_failed_gpu_out_of_later_loads(self) -> None:
+        """A second use of the failed Vulkan device segfaults (#1083)."""
+        import vocalinux.utils.whispercpp_model_info as whispercpp_info
+
+        module = "vocalinux.speech_recognition.recognition_manager"
+        manager = _make_manager(engine="whisper_cpp")
+        manager.whispercpp_gpu_device = 0
+        requested = []
+
+        class FakeModel:
+            def __init__(self, model_path, context_params=None, **params):
+                # whisper.cpp uses the GPU unless it is told not to.
+                use_gpu = (context_params or {}).get("use_gpu", True)
+                requested.append(use_gpu)
+                if use_gpu:
+                    if len(requested) > 1:
+                        raise AssertionError("failed GPU used again (segfault)")
+                    raise RuntimeError("Unsupported device")
+
+        pywhispercpp = MagicMock()
+        pywhispercpp.model.Model = FakeModel
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {"pywhispercpp": pywhispercpp, "pywhispercpp.model": pywhispercpp.model},
+            ),
+            patch(f"{module}._pywhispercpp_distribution_version", return_value=(1, 5, 0)),
+            patch(f"{module}._show_notification"),
+            patch("os.path.exists", return_value=True),
+            patch("os.path.getsize", return_value=1),
+            patch.dict("os.environ"),
+            patch.object(
+                whispercpp_info,
+                "detect_compute_backend",
+                return_value=("vulkan", "test GPU"),
+            ),
+            patch.object(whispercpp_info, "detect_ggml_gpu_devices", return_value=None),
+            patch.object(
+                whispercpp_info,
+                "detect_vulkan_devices",
+                return_value=[{"index": 0, "name": "test GPU"}],
+            ),
+            patch.object(manager, "_detect_pywhispercpp_gpu_backend", return_value="vulkan"),
+            patch.object(manager, "_get_supported_whispercpp_params", return_value=set()),
+        ):
+            manager._load_whispercpp_model("/fake/model.bin")
+            # A settings change loads the model again in the same process.
+            manager._load_whispercpp_model("/fake/model.bin")
+
+        self.assertEqual(requested, [True, False, False])
+
     def test_init_whispercpp_import_error(self):
         """Test whisper.cpp when import fails."""
         manager = _make_manager(engine="whisper_cpp")
