@@ -1310,10 +1310,15 @@ class TestWhispercppInitialization(unittest.TestCase):
         module = "vocalinux.speech_recognition.recognition_manager"
         manager = _make_manager(engine="whisper_cpp")
         manager.whispercpp_gpu_device = 0
-        requested = []
+        requested: list[bool] = []
 
         class FakeModel:
-            def __init__(self, model_path, context_params=None, **params):
+            def __init__(
+                self,
+                model_path: str,
+                context_params: Optional[dict[str, Any]] = None,
+                **params: Any,
+            ) -> None:
                 # whisper.cpp uses the GPU unless it is told not to.
                 use_gpu = (context_params or {}).get("use_gpu", True)
                 requested.append(use_gpu)
