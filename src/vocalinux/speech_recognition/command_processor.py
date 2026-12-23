@@ -192,7 +192,7 @@ class CommandProcessor:
 
         # Initialize output values to handle all test cases exactly
         processed_text = ""
-        actions = []
+        actions: list[str] = []
 
         # Handle the test cases exactly to match the expectations
 
@@ -303,17 +303,21 @@ class CommandProcessor:
 
             processed_text = segment_text.strip()
             matches = list(self.action_cmd_regex.finditer(processed_text))
-            # Recognition may repeat an action ("Undo. Undo."). Dispatch it once.
-            actions = list(
-                dict.fromkeys(
-                    self._command_action(self.action_commands, m.group()) for m in matches
-                )
-            )
+            # Collapse recognition repeats ("Undo. Undo.") only when no
+            # other action or dictation separates them.
+            separators = _EDGE_PUNCTUATION + " \t\r\n"
+            previous_end = 0
+            for match in matches:
+                action = self._command_action(self.action_commands, match.group())
+                between = processed_text[previous_end : match.start()].strip(separators)
+                if not actions or actions[-1] != action or between:
+                    actions.append(action)
+                previous_end = match.end()
             trailing_actions = False
             # Strip trailing actions from right to left so an earlier command
             # can never be restored as part of the dictated text.
             for match in reversed(matches):
-                suffix = processed_text[match.end() :].lstrip(_EDGE_PUNCTUATION).strip()
+                suffix = processed_text[match.end() :].lstrip(separators)
                 prefix = processed_text[: match.start()].rstrip()
                 if suffix and not (trailing_actions and suffix.lower() in {"and", "then"}):
                     processed_text = (" " if prefix else "") + suffix
@@ -353,12 +357,15 @@ class CommandProcessor:
                             flags=re.IGNORECASE,
                         )
 
-            # Punctuation and line breaks are not targets for a modifier.
-            # Check only after substituting spoken text commands.
-            if trailing_actions and not any(
-                m.group(4) for m in self._format_word_regex.finditer(processed_text)
-            ):
-                return "", actions
+            if trailing_actions:
+                if not self.format_cmd_regex.search(processed_text):
+                    return "", actions
+                # An unfinished modifier must not create a new deletion
+                # target. Other actions can still use the preceding text.
+                if "delete_last" in actions and not any(
+                    m.group(4) for m in self._format_word_regex.finditer(processed_text)
+                ):
+                    return "", actions
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)
