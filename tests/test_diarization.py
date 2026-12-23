@@ -336,6 +336,28 @@ class TestTranscribeAudioFile(unittest.TestCase):
         self.assertEqual(len(blocks), 2)
         self.assertEqual(blocks[1].speaker, 2)
 
+    def test_failed_gpu_is_not_opened_for_file_transcription(self) -> None:
+        """whisper.cpp must be told to skip a GPU that already failed (#1083)."""
+        import numpy as np
+
+        from vocalinux.speech_recognition import diarization
+
+        fake_module = MagicMock()
+        fake_module.Model.return_value.transcribe.return_value = []
+        with (
+            patch.object(diarization, "is_model_downloaded", return_value=True),
+            patch.object(diarization, "get_model_path", return_value="/models/tdrz.bin"),
+            patch.object(diarization, "verify_model_file"),
+            patch("vocalinux.utils.pywhispercpp_loader.preload_shared_libraries"),
+            patch.object(diarization, "load_audio", return_value=np.zeros(1600, dtype=np.float32)),
+            patch.dict("sys.modules", {"pywhispercpp.model": fake_module}),
+        ):
+            diarization.transcribe_audio_file("/tmp/in.wav", use_gpu=False)
+
+        fake_module.Model.assert_called_once_with(
+            "/models/tdrz.bin", tdrz_enable=True, context_params={"use_gpu": False}
+        )
+
     def test_empty_audio_is_a_clear_error(self):
         import numpy as np
 

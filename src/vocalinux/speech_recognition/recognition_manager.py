@@ -1768,6 +1768,26 @@ class SpeechRecognitionManager:
                 )
         return compatible_kwargs
 
+    def can_use_default_gpu(self) -> bool:
+        """Whether GPU 0 is still safe to open in this process.
+
+        Other whisper.cpp loads, such as file transcription, use GPU 0 unless
+        told not to.
+        """
+        return 0 not in self._whispercpp_failed_gpu_devices
+
+    def _refuse_default_gpu_after_failure(self) -> None:
+        """Raise instead of letting whisper.cpp reopen a failed GPU.
+
+        Without ``context_params`` whisper.cpp always opens the default GPU,
+        which would segfault after an earlier failure.
+        """
+        if self._whispercpp_failed_gpu_devices:
+            raise RuntimeError(
+                "The GPU failed to initialize and this pywhispercpp cannot be told to "
+                "use the CPU. Upgrade pywhispercpp to 1.5+."
+            )
+
     def _load_model_with_compatible_params(
         self,
         model_path: str,
@@ -1792,8 +1812,13 @@ class SpeechRecognitionManager:
                     and "context_params" in inspect.signature(Model.__init__).parameters
                 )
             except (TypeError, ValueError) as exc:
+                self._refuse_default_gpu_after_failure()
                 supports_context_params = False
                 logger.debug(f"Could not inspect pywhispercpp Model signature: {exc}")
+
+            # Every 1.5+ release takes context_params.
+            if not supports_context_params and (dist_version is None or too_old_for_context_params):
+                self._refuse_default_gpu_after_failure()
 
             if too_old_for_context_params:
                 version_label = ".".join(str(part) for part in (dist_version or ()))
@@ -1819,6 +1844,7 @@ class SpeechRecognitionManager:
             if "context_params" in compatible_kwargs and (
                 "context_params" in str(exc) or "unexpected keyword" in str(exc)
             ):
+                self._refuse_default_gpu_after_failure()
                 logger.warning(
                     "pywhispercpp does not support context_params; "
                     "upgrade pywhispercpp to enable GPU device selection. "
@@ -2135,11 +2161,6 @@ class SpeechRecognitionManager:
 
         self._whispercpp_failed_gpu_devices.add(gpu_device or 0)
         logger.warning(f"Vulkan GPU initialization failed: {error}. Falling back to CPU backend.")
-        _show_notification(
-            "Vocalinux: GPU Fallback",
-            "Your GPU doesn't support whisper.cpp Vulkan.\n" "Switched to CPU mode - still fast!",
-            "dialog-information",
-        )
         # Force CPU backend by disabling GPU backends
         os.environ["GGML_VULKAN"] = "0"
         os.environ["GGML_CUDA"] = "0"
@@ -2151,6 +2172,11 @@ class SpeechRecognitionManager:
         # change that.
         self.model = self._load_model_with_compatible_params(
             model_path, cpu_model_kwargs, use_gpu=False
+        )
+        _show_notification(
+            "Vocalinux: GPU Fallback",
+            "Your GPU doesn't support whisper.cpp Vulkan.\n" "Switched to CPU mode - still fast!",
+            "dialog-information",
         )
         logger.info("Reloaded on CPU with n_threads=%d", cpu_thread_count)
         logger.info("Successfully loaded model with CPU backend")

@@ -1661,3 +1661,17 @@ class TestTdrzDownloadDialog(TestTrayIndicator):
         self.assertFalse(mock_dialog.set_complete.call_args[0][0])
         mock_dialog.destroy.assert_not_called()
         mock_start.assert_not_called()
+
+    def test_file_transcription_avoids_a_failed_gpu(self) -> None:
+        """A GPU that failed for dictation is not opened again (#1083)."""
+        module = "vocalinux.ui.tray_indicator"
+        self.mock_speech_engine.can_use_default_gpu.return_value = False
+        with (
+            patch(f"{module}.is_model_downloaded", return_value=True),
+            patch(f"{module}.notifications"),
+            patch(f"{module}._idle_once"),
+            patch(f"{module}.transcribe_audio_file", return_value=[]) as mock_transcribe,
+        ):
+            self.tray_indicator._start_file_transcription("/tmp/clip.wav")
+            self.mock_thread_class.call_args.kwargs["target"]()
+        mock_transcribe.assert_called_once_with("/tmp/clip.wav", use_gpu=False)

@@ -176,12 +176,17 @@ def load_audio(path: str) -> np.ndarray:
     return _load_with_ffmpeg(path)
 
 
-def transcribe_audio_file(audio_path: str, model_name: str = TDRZ_MODEL) -> list[TranscriptBlock]:
+def transcribe_audio_file(
+    audio_path: str, model_name: str = TDRZ_MODEL, use_gpu: bool = True
+) -> list[TranscriptBlock]:
     """Transcribe ``audio_path`` with TinyDiarize into per-speaker blocks.
 
     Requires the model to be downloaded already — callers go through the
     catalog download flow (or ``--transcribe-file`` errors out asking for it)
     so this function never surprises the network in a worker thread.
+
+    Pass ``use_gpu=False`` when GPU 0 already failed to load in this process:
+    opening it again segfaults.
     """
     if not is_model_downloaded(model_name):
         raise FileNotFoundError(
@@ -205,6 +210,9 @@ def transcribe_audio_file(audio_path: str, model_name: str = TDRZ_MODEL) -> list
     if audio.size == 0:
         raise ValueError(f"{audio_path} contains no audio")
 
-    model = Model(model_path, tdrz_enable=True)
+    if use_gpu:
+        model = Model(model_path, tdrz_enable=True)
+    else:
+        model = Model(model_path, tdrz_enable=True, context_params={"use_gpu": False})
     segments = model.transcribe(audio)
     return speaker_turn_blocks(segments)

@@ -1313,13 +1313,14 @@ class TestWhispercppInitialization(unittest.TestCase):
         requested: list[bool] = []
 
         class FakeModel:
+            """Default to the GPU like whisper.cpp, and fail if it is used twice."""
+
             def __init__(
                 self,
                 model_path: str,
                 context_params: Optional[dict[str, Any]] = None,
                 **params: Any,
             ) -> None:
-                # whisper.cpp uses the GPU unless it is told not to.
                 use_gpu = (context_params or {}).get("use_gpu", True)
                 requested.append(use_gpu)
                 if use_gpu:
@@ -1359,6 +1360,7 @@ class TestWhispercppInitialization(unittest.TestCase):
             manager._load_whispercpp_model("/fake/model.bin")
 
         self.assertEqual(requested, [True, False, False])
+        self.assertFalse(manager.can_use_default_gpu())
 
     def test_init_whispercpp_import_error(self):
         """Test whisper.cpp when import fails."""
@@ -1924,6 +1926,55 @@ class TestWhispercppGpuDeviceSelection(unittest.TestCase):
         assert isinstance(result, self.ContextParamsModel)
         assert len(self.ContextParamsModel.calls) == 1
         assert "context_params" not in self.ContextParamsModel.calls[0][1]
+
+    def test_failed_gpu_is_not_reopened_without_context_params(self) -> None:
+        """Without context_params whisper.cpp would open the failed GPU again."""
+        module = "vocalinux.speech_recognition.recognition_manager"
+        cases = (
+            ("pywhispercpp 1.4", self.ContextParamsModel, (1, 4, 0), 0),
+            ("old signature", self.OldSignatureModel, None, 0),
+            ("rejected keyword", self.AttributeErrorContextParamsModel, None, 1),
+        )
+        for label, model_class, version, expected_calls in cases:
+            manager = _make_manager(engine="whisper_cpp")
+            pywhispercpp = MagicMock()
+            pywhispercpp.Model = model_class
+            model_class.calls = []
+            with (
+                patch.dict(
+                    "sys.modules",
+                    {"pywhispercpp": pywhispercpp, "pywhispercpp.model": pywhispercpp},
+                ),
+                patch(f"{module}._pywhispercpp_distribution_version", return_value=version),
+                patch(f"{module}._show_notification") as notify,
+                patch.dict("os.environ"),
+                pytest.raises(RuntimeError, match="Upgrade pywhispercpp"),
+            ):
+                manager._handle_gpu_fallback(
+                    RuntimeError("Unsupported device"), "/fake/model.bin", {}, "cpu"
+                )
+            assert len(model_class.calls) == expected_calls, label
+            notify.assert_not_called()
+
+    def test_failed_gpu_is_not_reopened_when_signature_inspection_fails(self) -> None:
+        """An unreadable Model signature must not drop use_gpu=False silently."""
+        module = "vocalinux.speech_recognition.recognition_manager"
+        manager = _make_manager(engine="whisper_cpp")
+        manager._whispercpp_failed_gpu_devices.add(0)
+        pywhispercpp = MagicMock()
+        pywhispercpp.Model = self.ContextParamsModel
+        self.ContextParamsModel.calls = []
+        with (
+            patch.dict(
+                "sys.modules",
+                {"pywhispercpp": pywhispercpp, "pywhispercpp.model": pywhispercpp},
+            ),
+            patch(f"{module}._pywhispercpp_distribution_version", return_value=(1, 5, 0)),
+            patch(f"{module}.inspect.signature", side_effect=ValueError("no signature")),
+            pytest.raises(RuntimeError, match="Upgrade pywhispercpp"),
+        ):
+            manager._load_model_with_compatible_params("/fake/model.bin", {}, use_gpu=False)
+        assert self.ContextParamsModel.calls == []
 
     def test_host_cuda_label_runtime_vulkan_selects_discrete(self):
         """Device selection follows bundled Vulkan libs, not a host CUDA label (#604)."""
