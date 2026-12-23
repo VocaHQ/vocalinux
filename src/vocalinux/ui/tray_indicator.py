@@ -1531,6 +1531,11 @@ class TrayIndicator:
     def _on_history_item_clicked(self, widget: Gtk.MenuItem, text: str) -> None:
         """Copy the selected snippet to the clipboard."""
         logger.debug("History snippet clicked, copying to clipboard")
+        # GNOME Shell draws this menu, so Vocalinux has no focused window here
+        # and Wayland silently drops a GTK clipboard write.
+        if self.text_injector.copy_to_clipboard(text):
+            return
+
         # Lazy import keeps the module importable when gi.repository is a
         # minimal test stand-in (e.g. the AppIndicator fallback tests).
         from gi.repository import Gdk

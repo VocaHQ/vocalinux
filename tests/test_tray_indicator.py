@@ -1354,7 +1354,20 @@ class TestTrayIndicator(unittest.TestCase):
         # Should return False and not raise.
         self.assertFalse(self.tray_indicator._refresh_history_menu())
 
-    def test_on_history_item_clicked_copies_to_clipboard(self) -> None:
+    def test_on_history_item_clicked_uses_the_clipboard_tools(self) -> None:
+        """GTK cannot set the clipboard from the tray menu on GNOME Wayland (#1109)."""
+        mock_gtk.Clipboard.get.reset_mock()
+        self.mock_text_injector.copy_to_clipboard.return_value = True
+
+        self.tray_indicator._on_history_item_clicked(MagicMock(), "some snippet")
+
+        self.mock_text_injector.copy_to_clipboard.assert_called_once_with("some snippet")
+        mock_gtk.Clipboard.get.assert_not_called()
+
+    def test_on_history_item_clicked_falls_back_to_gtk(self) -> None:
+        """Without a working clipboard tool the GTK clipboard is still tried."""
+        self.mock_text_injector.copy_to_clipboard.return_value = False
+
         self.tray_indicator._on_history_item_clicked(MagicMock(), "some snippet")
 
         clipboard = mock_gtk.Clipboard.get.return_value

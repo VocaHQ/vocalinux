@@ -201,6 +201,10 @@ class TextInjectorProtocol(Protocol):
         """Inject text into the active application."""
         ...
 
+    def copy_to_clipboard(self, text: str) -> bool:
+        """Copy text to the session clipboard. True on success."""
+        ...
+
 
 class CaptureSource(Protocol):
     """An audio capture source yielding mono 16 kHz int16 PCM chunks.

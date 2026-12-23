@@ -5,6 +5,7 @@ ydotool clipboard-paste path, the existing clipboard content is saved and
 restored ~300 ms after the Ctrl+V keystroke is sent.
 """
 
+import errno
 import os
 import subprocess
 import threading
@@ -1001,6 +1002,77 @@ class TestSensitivePasteCopy(unittest.TestCase):
             [c.args + (c.kwargs["sensitive"],) for c in run.call_args_list],
             [("xsel", "hi", True), ("wl-copy", "hi", True)],
         )
+
+    def test_public_copy_uses_the_session_tools_and_is_not_sensitive(self) -> None:
+        """Snippets the user copies by hand may stay in clipboard history."""
+        obj = _make_injector()
+        with (
+            patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+            patch.object(obj, "_run_clipboard_command", return_value=True) as run,
+        ):
+            self.assertTrue(obj.copy_to_clipboard("hi"))
+        run.assert_called_once_with("wl-copy", "hi", sensitive=False)
+
+    def test_public_copy_reports_failure_without_tools(self) -> None:
+        obj = _make_injector()
+        with patch.object(obj, "_get_clipboard_tools", return_value=[]):
+            self.assertFalse(obj.copy_to_clipboard("hi"))
+
+    def test_copy_tries_the_next_tool_when_one_cannot_take_the_text(self) -> None:
+        """Too long for an argument (E2BIG) or not encodable in the locale."""
+        errors = [
+            OSError(errno.E2BIG, "Argument list too long"),
+            UnicodeEncodeError("ascii", "\u00fc", 0, 1, "ordinal not in range(128)"),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                obj = _make_injector()
+                with (
+                    patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy", "xclip"]),
+                    patch.object(obj, "_run_clipboard_command", side_effect=[error, True]) as run,
+                ):
+                    self.assertTrue(obj.copy_to_clipboard("hi"))
+                self.assertEqual(
+                    [call.args[0] for call in run.call_args_list], ["wl-copy", "xclip"]
+                )
+                # The tool itself works, so shorter text may still use it.
+                self.assertIsNot(obj._clipboard_tool_health.get("wl-copy"), False)
+
+    def test_dictation_is_not_typed_when_the_paste_copy_cannot_take_the_text(self) -> None:
+        """Typing instead would scramble the text on non-US layouts."""
+        obj = _make_injector()
+        with (
+            patch.object(obj, "_read_clipboard", return_value="before"),
+            patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+            patch.object(
+                obj,
+                "_run_clipboard_command",
+                side_effect=OSError(errno.E2BIG, "Argument list too long"),
+            ),
+            self.assertRaises(OSError),
+        ):
+            obj._inject_via_clipboard_paste("hi")
+
+    def test_failed_copy_keeps_the_text_out_of_the_log(self) -> None:
+        """wl-copy gets the text as an argument, which these errors print."""
+        cmd = ["wl-copy", "--", "my secret note"]
+        errors = [
+            subprocess.CalledProcessError(1, cmd),
+            subprocess.TimeoutExpired(cmd, 0.35),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                obj = _make_injector()
+                with (
+                    patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+                    patch.object(obj, "_run_clipboard_command", side_effect=error),
+                    self.assertLogs(
+                        "vocalinux.text_injection.text_injector", level="WARNING"
+                    ) as logs,
+                ):
+                    self.assertFalse(obj.copy_to_clipboard("my secret note"))
+                self.assertNotIn("secret", "\n".join(logs.output))
+                self.assertIn("wl-copy", logs.output[0])
 
     def test_probe_reads_help_and_caches(self) -> None:
         obj = _make_injector()
