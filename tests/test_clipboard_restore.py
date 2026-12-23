@@ -1002,6 +1002,21 @@ class TestSensitivePasteCopy(unittest.TestCase):
             [("xsel", "hi", True), ("wl-copy", "hi", True)],
         )
 
+    def test_public_copy_uses_the_session_tools_and_is_not_sensitive(self) -> None:
+        """Snippets the user copies by hand may stay in clipboard history."""
+        obj = _make_injector()
+        with (
+            patch.object(obj, "_get_clipboard_tools", return_value=["wl-copy"]),
+            patch.object(obj, "_run_clipboard_command", return_value=True) as run,
+        ):
+            self.assertTrue(obj.copy_to_clipboard("hi"))
+        run.assert_called_once_with("wl-copy", "hi", sensitive=False)
+
+    def test_public_copy_reports_failure_without_tools(self) -> None:
+        obj = _make_injector()
+        with patch.object(obj, "_get_clipboard_tools", return_value=[]):
+            self.assertFalse(obj.copy_to_clipboard("hi"))
+
     def test_probe_reads_help_and_caches(self) -> None:
         obj = _make_injector()
         help_out = MagicMock(

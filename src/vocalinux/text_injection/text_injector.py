@@ -1582,6 +1582,17 @@ class TextInjector:
         logger.debug("No better tools available, continuing with xdotool fallback")
         return False
 
+    def copy_to_clipboard(self, text: str) -> bool:
+        """Copy text the user asked for to the session clipboard.
+
+        Args:
+            text: The text to copy
+
+        Returns:
+            True if a clipboard tool took the text, False otherwise
+        """
+        return self._copy_to_clipboard(text)
+
     def _copy_to_clipboard(
         self, text: str, tools: Optional[list] = None, sensitive: bool = False
     ) -> bool:
