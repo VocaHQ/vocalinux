@@ -323,7 +323,8 @@ class CommandProcessor:
                 if not suffix.strip(separators):
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
-                connector = suffix.strip(separators).lower() in {"and", "then"}
+                # "... then" can link actions, but "...and?" is dictated text.
+                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then)", suffix, re.I)
                 if suffix and not (trailing_actions and connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
@@ -339,6 +340,15 @@ class CommandProcessor:
                 processed_text,
                 flags=re.IGNORECASE,
             )
+
+            if trailing_actions:
+                # Sentence punctuation on a dangling format command is not dictated.
+                processed_text = re.sub(
+                    self.format_cmd_regex.pattern + r"[,.!?;:…]+$",
+                    r"\1",
+                    processed_text,
+                    flags=re.IGNORECASE,
+                )
 
             # Remember spoken punctuation before replacing it with symbols that
             # otherwise look like punctuation inserted by the recognizer.
