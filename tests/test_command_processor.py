@@ -133,6 +133,9 @@ class TestCommandProcessor(unittest.TestCase):
     def test_formatted_text_before_editing_commands(self):
         cases = [
             ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
+            ("Capitalize berlin select all ... then copy", "Berlin", ["select_all", "copy"]),
+            ("new line uppercase copy", "\n", ["copy"]),
+            ("period uppercase copy", ".", ["copy"]),
             ("meeting notes uppercase. Delete that.", "", ["delete_last"]),
             ("meeting notes uppercase period delete that", "", ["delete_last"]),
             ("meeting notes uppercase new line delete that", "", ["delete_last"]),

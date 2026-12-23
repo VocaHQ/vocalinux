@@ -323,7 +323,8 @@ class CommandProcessor:
                 if not suffix.strip(separators):
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
-                if suffix and not (trailing_actions and suffix.lower() in {"and", "then"}):
+                connector = suffix.strip(separators).lower() in {"and", "then"}
+                if suffix and not (trailing_actions and connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
                     break
@@ -339,6 +340,9 @@ class CommandProcessor:
                 flags=re.IGNORECASE,
             )
 
+            # Remember spoken punctuation before replacing it with symbols that
+            # otherwise look like punctuation inserted by the recognizer.
+            spoken_text = trailing_actions and self.text_cmd_regex.search(processed_text)
             # Handle text commands (longest phrase first to avoid partial matches)
             for cmd, replacement in sorted(
                 self.text_commands.items(), key=lambda item: len(item[0]), reverse=True
@@ -373,7 +377,7 @@ class CommandProcessor:
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)
-            if trailing_actions and not processed_text.strip(separators):
+            if trailing_actions and not spoken_text and not processed_text.strip(separators):
                 return "", actions
 
         return processed_text, actions
