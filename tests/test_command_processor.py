@@ -103,7 +103,8 @@ class TestCommandProcessor(unittest.TestCase):
             self.assertEqual(result, expected_output)
             self.assertEqual(actions, expected_actions)
 
-    def test_formatting_preserves_dictation_and_line_breaks(self):
+    def test_formatting_preserves_dictation_and_line_breaks(self) -> None:
+        """Keep dictated words and line breaks around formatting commands."""
         cases = [
             ("meeting notes capitalize period", "meeting notes."),
             ("notes uppercase new line next steps", "notes\nNEXT steps"),
@@ -116,24 +117,30 @@ class TestCommandProcessor(unittest.TestCase):
             with self.subTest(spoken=spoken):
                 self.assertEqual(self.processor.process_text(spoken), (expected, []))
 
-    def test_formatting_before_a_trailing_action(self):
+    def test_formatting_before_a_trailing_action(self) -> None:
+        """Keep punctuation and line breaks before a trailing selection."""
         self.assertEqual(
             self.processor.process_text("capitalize berlin comma new line select paragraph"),
             ("Berlin,\n", ["select_paragraph"]),
         )
 
-    def test_multiple_format_modifiers_use_the_last_modifier(self):
+    def test_multiple_format_modifiers_use_the_last_modifier(self) -> None:
+        """Apply only the final modifier to the following word."""
         for phrase in ("capitalize uppercase", "capitalize all caps", "lowercase uppercase"):
             with self.subTest(phrase=phrase):
                 self.assertEqual(self.processor.process_text(phrase + " berlin"), ("BERLIN", []))
 
-    def test_case_insensitive_format_command_uses_its_matched_action(self):
+    def test_case_insensitive_format_command_uses_its_matched_action(self) -> None:
+        """Resolve case-insensitive matches to the intended formatting action."""
         self.assertEqual(self.processor.process_text("capıtalize berlin"), ("Berlin", []))
 
-    def test_formatted_text_before_editing_commands(self):
+    def test_formatted_text_before_editing_commands(self) -> None:
+        """Preserve formatted dictation while collecting trailing editing actions."""
         cases = [
             ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
             ("Capitalize berlin select all ... then copy", "Berlin", ["select_all", "copy"]),
+            ("Capitalize berlin. Select all, then, copy.", "Berlin.", ["select_all", "copy"]),
+            ("Capitalize berlin select all and, copy", "Berlin", ["select_all", "copy"]),
             ("new line uppercase copy", "\n", ["copy"]),
             ("period uppercase copy", ".", ["copy"]),
             ("Period uppercase. Copy.", ".", ["copy"]),

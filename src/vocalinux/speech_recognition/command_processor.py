@@ -324,7 +324,7 @@ class CommandProcessor:
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
                 # "... then" can link actions, but "...and?" is dictated text.
-                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then)", suffix, re.I)
+                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
                 if suffix and not (trailing_actions and connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
