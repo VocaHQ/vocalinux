@@ -385,7 +385,7 @@ class TestKeyboardShortcuts(unittest.TestCase):
         self.assertIn("hardware-observe", messages)
         self.assertIn("usermod -a -G input", messages)
 
-    def test_unavailable_hints_snap_skips_connected_plugs(self):
+    def test_unavailable_hints_snap_skips_connected_plugs(self) -> None:
         """With both plugs connected, only the input group step is left (#1084)."""
         self.mock_create_backend.return_value = None
         with patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False):
@@ -397,11 +397,11 @@ class TestKeyboardShortcuts(unittest.TestCase):
         self.assertNotIn("snap connect", messages)
         self.assertIn("usermod -a -G input", messages)
 
-    def test_unavailable_hints_snap_names_only_the_missing_plug(self):
+    def test_unavailable_hints_snap_names_only_the_missing_plug(self) -> None:
         """With one plug connected, only the other one is left to connect."""
         self.mock_create_backend.return_value = None
 
-        def only_raw_input(cmd, **_kwargs):
+        def only_raw_input(cmd: list[str], **_kwargs: object) -> MagicMock:
             return MagicMock(returncode=int(cmd[-1] != "raw-input"))
 
         with patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False):

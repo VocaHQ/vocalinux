@@ -794,8 +794,12 @@ class TestEvdevKeyboardBackendPermissionHint:
     @patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices")
-    def test_permission_hint_snap_no_devices(self, mock_find_devices):
+    @patch("subprocess.run")
+    def test_permission_hint_snap_no_devices(
+        self, mock_run: MagicMock, mock_find_devices: MagicMock
+    ) -> None:
         """Snap with no listed devices should ask for both input plugs."""
+        mock_run.return_value = MagicMock(returncode=1)
         mock_find_devices.return_value = []
         backend = EvdevKeyboardBackend()
         result = backend.get_permission_hint()
@@ -807,8 +811,12 @@ class TestEvdevKeyboardBackendPermissionHint:
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices")
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice")
-    def test_permission_hint_snap_permission_denied(self, mock_input_device, mock_find_devices):
+    @patch("subprocess.run")
+    def test_permission_hint_snap_permission_denied(
+        self, mock_run: MagicMock, mock_input_device: MagicMock, mock_find_devices: MagicMock
+    ) -> None:
         """Snap that cannot open /dev/input should ask for both input plugs."""
+        mock_run.return_value = MagicMock(returncode=1)
         mock_find_devices.return_value = ["/dev/input/event0"]
         mock_input_device.side_effect = OSError(errno.EACCES, "Permission denied")
         backend = EvdevKeyboardBackend()
@@ -831,8 +839,13 @@ class TestEvdevKeyboardBackendPermissionHint:
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice")
     @patch("subprocess.run")
     def test_permission_hint_snap_checks_the_plugs(
-        self, mock_run, mock_input_device, mock_find_devices, connected, command
-    ):
+        self,
+        mock_run: MagicMock,
+        mock_input_device: MagicMock,
+        mock_find_devices: MagicMock,
+        connected: set[str],
+        command: str,
+    ) -> None:
         """With both plugs connected, the cause left is the input group (#1084)."""
         mock_run.side_effect = lambda cmd, **_: MagicMock(returncode=int(cmd[-1] not in connected))
         mock_find_devices.return_value = ["/dev/input/event0"]
@@ -848,7 +861,9 @@ class TestEvdevKeyboardBackendPermissionHint:
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices", return_value=[])
     @patch("subprocess.run", return_value=MagicMock(returncode=0))
-    def test_permission_hint_snap_asks_snapctl_once(self, mock_run, _mock_find_devices):
+    def test_permission_hint_snap_asks_snapctl_once(
+        self, mock_run: MagicMock, _mock_find_devices: MagicMock
+    ) -> None:
         """Every language shortcut has its own backend, on the GTK thread."""
         for shortcut in ("ctrl+ctrl", "alt+alt", "shift+shift"):
             EvdevKeyboardBackend(shortcut=shortcut).get_permission_hint()
@@ -859,12 +874,14 @@ class TestEvdevKeyboardBackendPermissionHint:
     @patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices", return_value=[])
-    def test_permission_hint_snap_checks_share_one_time_limit(self, _mock_find_devices):
+    def test_permission_hint_snap_checks_share_one_time_limit(
+        self, _mock_find_devices: MagicMock
+    ) -> None:
         """A slow snapd must not hold the GTK thread for one time limit per plug."""
         now = 100.0
         limits = []
 
-        def slow_snapctl(_cmd, timeout, **_kwargs):
+        def slow_snapctl(_cmd: list[str], timeout: float, **_kwargs: object) -> MagicMock:
             nonlocal now
             limits.append(timeout)
             now += 1.5
@@ -878,13 +895,37 @@ class TestEvdevKeyboardBackendPermissionHint:
 
         assert limits == [2.0, 0.5]
 
+    @patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False)
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices")
+    @patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice")
+    def test_permission_hint_snap_asks_again_later(
+        self, mock_input_device: MagicMock, mock_find_devices: MagicMock
+    ) -> None:
+        """A snapd that was busy at startup must not decide the hint until a restart."""
+        mock_find_devices.return_value = ["/dev/input/event0"]
+        mock_input_device.side_effect = OSError(errno.EACCES, "Permission denied")
+        now = 100.0
+        with patch("time.monotonic", side_effect=lambda: now):
+            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("snapctl", 2.0)):
+                at_startup = EvdevKeyboardBackend().get_permission_hint()
+            now += 60
+            with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+                later = EvdevKeyboardBackend().get_permission_hint()
+
+        assert "sudo snap connect vocalinux:raw-input" in at_startup
+        assert "sudo snap connect" not in later
+        assert "sudo usermod -a -G input $USER" in later
+
     @pytest.mark.parametrize(
         "error", [FileNotFoundError("snapctl"), subprocess.TimeoutExpired("snapctl", 2.0)]
     )
     @patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.EVDEV_AVAILABLE", True)
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.find_keyboard_devices", return_value=[])
-    def test_permission_hint_snap_without_an_answer(self, _mock_find_devices, error):
+    def test_permission_hint_snap_without_an_answer(
+        self, _mock_find_devices: MagicMock, error: Exception
+    ) -> None:
         """No answer from snapctl: name the plugs, as they may be the cause."""
         with patch("subprocess.run", side_effect=error):
             hint = EvdevKeyboardBackend().get_permission_hint()

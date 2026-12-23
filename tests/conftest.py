@@ -233,11 +233,11 @@ def _clear_hardware_detection_cache():
 
 
 @pytest.fixture(autouse=True)
-def _clear_snap_plug_cache() -> None:
-    """Forget the snapctl answer, so each test can fake its own."""
-    from vocalinux.utils.snap import missing_snap_input_plugs
+def _forget_snap_plug_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the last snapctl answer, so each test can fake its own."""
+    from vocalinux.utils import snap
 
-    missing_snap_input_plugs.cache_clear()
+    monkeypatch.setattr(snap, "_last_plug_check", None)
 
 
 @pytest.fixture(autouse=True)
