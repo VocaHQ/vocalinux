@@ -67,6 +67,14 @@ def test_snap_docs_tell_users_to_connect_hardware_observe() -> None:
         assert "sudo snap connect vocalinux:hardware-observe" in text
 
 
+def test_snap_docs_mention_the_input_group() -> None:
+    """The plugs do not lift the Unix permissions on /dev/input/event* (#1084)."""
+    for path in (REPO_ROOT / "README.md", REPO_ROOT / "docs" / "INSTALL.md", SNAPCRAFT_YAML):
+        text = path.read_text(encoding="utf-8")
+        snap_part = text[text.index("sudo snap connect vocalinux:hardware-observe") :]
+        assert "sudo usermod -a -G input $USER" in snap_part[:400], path.name
+
+
 def test_snap_docs_explain_typing_without_uinput_plug() -> None:
     """The Store denied the uinput grant; docs must point at the portal, not a connect."""
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")

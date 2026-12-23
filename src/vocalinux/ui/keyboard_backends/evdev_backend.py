@@ -48,6 +48,7 @@ except ImportError:
     ecodes = None  # type: ignore
     EVDEV_AVAILABLE = False
 
+from ...utils.snap import missing_snap_input_plugs
 from .base import (
     DEAD_KEY_TOKENS,
     DEFAULT_SHORTCUT,
@@ -397,6 +398,21 @@ def evdev_code_for_key(token: str) -> Optional[int]:
             return getattr(ecodes, f"KEY_{token.upper()}", None)
         return None
     return None
+
+
+_INPUT_GROUP_HINT = (
+    "Add your user to the 'input' group and log out/in:\nsudo usermod -a -G input $USER"
+)
+
+
+def _snap_plugs_hint() -> Optional[str]:
+    """Return the connect command for each missing plug, None if none is missing."""
+    commands = [f"sudo snap connect vocalinux:{plug}" for plug in missing_snap_input_plugs()]
+    if not commands:
+        return None
+    return "\n".join(
+        ["Snap is missing input-device access. Connect once, then restart:", *commands]
+    )
 
 
 def find_keyboard_devices() -> list[str]:
@@ -2022,37 +2038,22 @@ class EvdevKeyboardBackend(KeyboardBackend):
                         return None  # Successfully opened, permissions OK
                     except (OSError, IOError) as e:
                         if "Permission denied" in str(e) or e.errno == errno.EACCES:
-                            if in_snap:
-                                return (
-                                    "Snap is missing input-device access. "
-                                    "Connect once, then restart:\n"
-                                    "sudo snap connect vocalinux:raw-input\n"
-                                    "sudo snap connect vocalinux:hardware-observe"
-                                )
-                            return (
-                                "Add your user to the 'input' group and log out/in:\n"
-                                "sudo usermod -a -G input $USER"
-                            )
+                            plugs_hint = _snap_plugs_hint() if in_snap else None
+                            return plugs_hint or _INPUT_GROUP_HINT
                 return None
 
             # No devices found: snap without raw-input and hardware-observe
             # often cannot list anything.
-            if in_snap:
-                return (
-                    "Snap is missing input-device access. Connect once, then restart:\n"
-                    "sudo snap connect vocalinux:raw-input\n"
-                    "sudo snap connect vocalinux:hardware-observe"
-                )
+            plugs_hint = _snap_plugs_hint() if in_snap else None
+            if plugs_hint:
+                return plugs_hint
 
             try:
                 with open("/proc/bus/input/devices", "r"):
                     pass
             except (OSError, IOError) as e:
                 if "Permission denied" in str(e) or getattr(e, "errno", None) == errno.EACCES:
-                    return (
-                        "Add your user to the 'input' group and log out/in:\n"
-                        "sudo usermod -a -G input $USER"
-                    )
+                    return _INPUT_GROUP_HINT
         except Exception:
             pass
 

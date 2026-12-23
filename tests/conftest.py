@@ -233,6 +233,14 @@ def _clear_hardware_detection_cache():
 
 
 @pytest.fixture(autouse=True)
+def _forget_snap_plug_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forget the last snapctl answer, so each test can fake its own."""
+    from vocalinux.utils import snap
+
+    monkeypatch.setattr(snap, "_last_plug_check", None)
+
+
+@pytest.fixture(autouse=True)
 def _use_legacy_ggml_gpu_detection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Generator[None, None, None]:
