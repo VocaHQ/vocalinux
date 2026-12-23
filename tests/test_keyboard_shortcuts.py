@@ -376,13 +376,42 @@ class TestKeyboardShortcuts(unittest.TestCase):
         """Snap log banner should list both raw-input and hardware-observe."""
         self.mock_create_backend.return_value = None
         with patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False):
-            with patch("vocalinux.ui.keyboard_shortcuts.logger") as mock_logger:
-                KeyboardShortcutManager()
+            with patch("subprocess.run", return_value=MagicMock(returncode=1)):
+                with patch("vocalinux.ui.keyboard_shortcuts.logger") as mock_logger:
+                    KeyboardShortcutManager()
 
         messages = " ".join(str(call) for call in mock_logger.warning.call_args_list)
         self.assertIn("raw-input", messages)
         self.assertIn("hardware-observe", messages)
         self.assertIn("usermod -a -G input", messages)
+
+    def test_unavailable_hints_snap_skips_connected_plugs(self):
+        """With both plugs connected, only the input group step is left (#1084)."""
+        self.mock_create_backend.return_value = None
+        with patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False):
+            with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+                with patch("vocalinux.ui.keyboard_shortcuts.logger") as mock_logger:
+                    KeyboardShortcutManager()
+
+        messages = " ".join(str(call) for call in mock_logger.warning.call_args_list)
+        self.assertNotIn("snap connect", messages)
+        self.assertIn("usermod -a -G input", messages)
+
+    def test_unavailable_hints_snap_names_only_the_missing_plug(self):
+        """With one plug connected, only the other one is left to connect."""
+        self.mock_create_backend.return_value = None
+
+        def only_raw_input(cmd, **_kwargs):
+            return MagicMock(returncode=int(cmd[-1] != "raw-input"))
+
+        with patch.dict("os.environ", {"SNAP": "/snap/vocalinux/x1"}, clear=False):
+            with patch("subprocess.run", side_effect=only_raw_input):
+                with patch("vocalinux.ui.keyboard_shortcuts.logger") as mock_logger:
+                    KeyboardShortcutManager()
+
+        messages = " ".join(str(call) for call in mock_logger.warning.call_args_list)
+        self.assertNotIn("snap connect vocalinux:raw-input", messages)
+        self.assertIn("snap connect vocalinux:hardware-observe", messages)
 
 
 class TestPynputBackend(unittest.TestCase):
