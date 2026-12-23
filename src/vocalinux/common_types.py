@@ -189,6 +189,10 @@ class SpeechRecognitionManagerProtocol(Protocol):
         """Set the preferred audio input device."""
         ...
 
+    def can_use_default_gpu(self) -> bool:
+        """Whether GPU 0 is still safe to open in this process."""
+        ...
+
     def download_whispercpp_model(self, model_name: str) -> None:
         """Download a catalog whisper.cpp model without changing engine config."""
         ...

@@ -637,6 +637,8 @@ class SpeechRecognitionManager:
         self.whispercpp_n_threads = cast(Optional[int], kwargs.get("whispercpp_n_threads", None))
         self._whispercpp_effective_threads: Optional[int] = None
         self.whispercpp_gpu_device = kwargs.get("whispercpp_gpu_device", None)
+        self._whispercpp_requested_gpu_device = 0
+        self._whispercpp_failed_gpu_devices: set[int] = set()
 
         # Remote API settings
         self.remote_api_url = kwargs.get("remote_api_url", "")
@@ -1767,6 +1769,26 @@ class SpeechRecognitionManager:
                 )
         return compatible_kwargs
 
+    def can_use_default_gpu(self) -> bool:
+        """Whether GPU 0 is still safe to open in this process.
+
+        Other whisper.cpp loads, such as file transcription, use GPU 0 unless
+        told not to.
+        """
+        return 0 not in self._whispercpp_failed_gpu_devices
+
+    def _refuse_default_gpu_after_failure(self) -> None:
+        """Raise instead of letting whisper.cpp reopen a failed GPU.
+
+        Without ``context_params`` whisper.cpp always opens the default GPU,
+        which would segfault after an earlier failure.
+        """
+        if self._whispercpp_failed_gpu_devices:
+            raise RuntimeError(
+                "The GPU failed to initialize and this pywhispercpp cannot be told to "
+                "use the CPU. Upgrade pywhispercpp to 1.5+."
+            )
+
     def _load_model_with_compatible_params(
         self,
         model_path: str,
@@ -1791,8 +1813,13 @@ class SpeechRecognitionManager:
                     and "context_params" in inspect.signature(Model.__init__).parameters
                 )
             except (TypeError, ValueError) as exc:
+                self._refuse_default_gpu_after_failure()
                 supports_context_params = False
                 logger.debug(f"Could not inspect pywhispercpp Model signature: {exc}")
+
+            # Every 1.5+ release takes context_params.
+            if not supports_context_params and (dist_version is None or too_old_for_context_params):
+                self._refuse_default_gpu_after_failure()
 
             if too_old_for_context_params:
                 version_label = ".".join(str(part) for part in (dist_version or ()))
@@ -1810,6 +1837,9 @@ class SpeechRecognitionManager:
                     "Falling back to default device."
                 )
 
+        # Without context_params the selection is lost and whisper.cpp opens GPU 0.
+        used_context_params = compatible_kwargs.get("context_params", {})
+        self._whispercpp_requested_gpu_device = used_context_params.get("gpu_device", 0)
         try:
             return Model(model_path, **compatible_kwargs)
         except (TypeError, AttributeError) as exc:
@@ -1818,12 +1848,14 @@ class SpeechRecognitionManager:
             if "context_params" in compatible_kwargs and (
                 "context_params" in str(exc) or "unexpected keyword" in str(exc)
             ):
+                self._refuse_default_gpu_after_failure()
                 logger.warning(
                     "pywhispercpp does not support context_params; "
                     "upgrade pywhispercpp to enable GPU device selection. "
                     f"Falling back to default device. Error: {exc}"
                 )
                 compatible_kwargs.pop("context_params")
+                self._whispercpp_requested_gpu_device = 0
                 return Model(model_path, **compatible_kwargs)
             raise
 
@@ -1980,6 +2012,18 @@ class SpeechRecognitionManager:
                 actual_gpu_backend,
             )
 
+        # ggml keeps the half-initialized device after a failed load, and using
+        # it again in the same process segfaults.
+        if (
+            runtime_backend != ComputeBackend.CPU
+            and (selected_gpu_device or 0) in self._whispercpp_failed_gpu_devices
+        ):
+            logger.warning("%s failed to initialize earlier; using CPU", runtime_info)
+            use_gpu = False
+            selected_gpu_device = None
+            runtime_backend = ComputeBackend.CPU
+            runtime_info = detect_cpu_info()
+
         logger.info(
             "whisper.cpp requesting %s backend: %s",
             get_backend_display_name(runtime_backend),
@@ -2022,7 +2066,10 @@ class SpeechRecognitionManager:
             )
         except RuntimeError as model_error:
             loaded_backend = self._handle_gpu_fallback(
-                model_error, model_path, model_kwargs, ComputeBackend.CPU
+                model_error,
+                model_path,
+                model_kwargs,
+                ComputeBackend.CPU,
             )
             runtime_info = detect_cpu_info()
 
@@ -2114,12 +2161,8 @@ class SpeechRecognitionManager:
         if not gpu_incompatible:
             raise error
 
+        self._whispercpp_failed_gpu_devices.add(self._whispercpp_requested_gpu_device)
         logger.warning(f"Vulkan GPU initialization failed: {error}. Falling back to CPU backend.")
-        _show_notification(
-            "Vocalinux: GPU Fallback",
-            "Your GPU doesn't support whisper.cpp Vulkan.\n" "Switched to CPU mode - still fast!",
-            "dialog-information",
-        )
         # Force CPU backend by disabling GPU backends
         os.environ["GGML_VULKAN"] = "0"
         os.environ["GGML_CUDA"] = "0"
@@ -2127,7 +2170,16 @@ class SpeechRecognitionManager:
         cpu_thread_count = self._whispercpp_cpu_thread_count()
         cpu_model_kwargs["n_threads"] = cpu_thread_count
         self._whispercpp_effective_threads = cpu_thread_count
-        self.model = self._load_model_with_compatible_params(model_path, cpu_model_kwargs)
+        # whisper.cpp defaults to use_gpu=True, and the variables above do not
+        # change that.
+        self.model = self._load_model_with_compatible_params(
+            model_path, cpu_model_kwargs, use_gpu=False
+        )
+        _show_notification(
+            "Vocalinux: GPU Fallback",
+            "Your GPU doesn't support whisper.cpp Vulkan.\n" "Switched to CPU mode - still fast!",
+            "dialog-information",
+        )
         logger.info("Reloaded on CPU with n_threads=%d", cpu_thread_count)
         logger.info("Successfully loaded model with CPU backend")
         return cpu_backend

@@ -1242,7 +1242,9 @@ class TrayIndicator:
 
         def run() -> None:
             try:
-                blocks = transcribe_audio_file(path)
+                blocks = transcribe_audio_file(
+                    path, use_gpu=self.speech_engine.can_use_default_gpu()
+                )
             except Exception as error:
                 logger.error("File transcription failed for %s: %s", path, error, exc_info=True)
                 _idle_once(notifications.close, progress)
