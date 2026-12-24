@@ -91,6 +91,8 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(música)",
             "(drum beating).",
             "(click)!",
+            "(high-pitched noise)",
+            "( )",
             "(संगीत)",
             "(mu\u0301sica)",
             "(Hintergrundgeräusche)",
@@ -108,6 +110,7 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(2026)",
             "(yes, of course)",
             "(x+y)",
+            "(--help)\n",
             "(H₂O)",
             "(明日は朝早いので今日はここまでにしましょう)",
         ):
