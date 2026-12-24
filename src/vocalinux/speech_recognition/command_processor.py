@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Optional
 
 from .command_phrases import text_command_aliases_for
@@ -36,9 +37,10 @@ _EDGE_PUNCTUATION = ".,!?;:…"
 _TRAILING_PUNCTUATION = r"(?:[,.!?;:…]+(?=\s))?"
 
 # Marks after these belong to the sentence ("( yes ), and then go"), so they
-# stay.  A quote is here because the spoken phrase is the same for the opening
-# and the closing one.
-_CLOSING_REPLACEMENTS = {")", "]", "}", '"', "'"}
+# stay.  A quote is spoken the same way when it opens, so every second one
+# closes.  See CommandProcessor._drop_marks_after_quotes_and_brackets.
+_QUOTES = {'"', "'"}
+_CLOSING_REPLACEMENTS = {")", "]", "}"} | _QUOTES
 
 # Base English text commands (always present).
 _BASE_TEXT_COMMANDS = {
@@ -131,13 +133,23 @@ class CommandProcessor:
     def _compile_patterns(self) -> None:
         """Compile regex patterns for command matching."""
         # Longer phrases first so alternation prefers "punto interrogativo" over "punto"
-        text_keys = sorted(self.text_commands.keys(), key=len, reverse=True)
+        # set_language() may replace the commands from another thread meanwhile.
+        text_commands = self.text_commands
+        text_keys = sorted(text_commands.keys(), key=len, reverse=True)
+
+        def alternation(wanted: Callable[[str], bool]) -> str:
+            return "|".join(re.escape(cmd) for cmd in text_keys if wanted(text_commands[cmd]))
+
         text_cmd_pattern = r"\b(" + "|".join(re.escape(cmd) for cmd in text_keys) + r")\b"
         self.text_cmd_regex = re.compile(text_cmd_pattern, re.IGNORECASE)
-        self._phrasing_cmd_alternation = "|".join(
-            re.escape(cmd)
-            for cmd in text_keys
-            if self.text_commands[cmd] not in _CLOSING_REPLACEMENTS
+        self._phrasing_cmd_alternation = alternation(lambda out: out not in _CLOSING_REPLACEMENTS)
+        self._closing_cmd_regex = re.compile(
+            r"\b("
+            + alternation(lambda out: out in _CLOSING_REPLACEMENTS)
+            + r")\b([,.!?;:…]+(?=\s|$))?(?=(?:\s+(?P<next>"
+            + alternation(lambda out: out in _ATTACH_LEFT_REPLACEMENTS or "\n" in out)
+            + r")\b)?)",
+            re.IGNORECASE,
         )
 
         # Create regex pattern for action commands
@@ -151,6 +163,21 @@ class CommandProcessor:
             r"\b(" + "|".join(re.escape(cmd) for cmd in self.format_commands.keys()) + r")\b"
         )
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
+
+    def _drop_marks_after_quotes_and_brackets(self, text: str) -> str:
+        """Drop engine marks after an opening quote or before a dictated mark or break."""
+        quotes = dict.fromkeys(_QUOTES, 0)
+
+        def replace(match: re.Match[str]) -> str:
+            phrase, marks = match.group(1), match.group(2) or ""
+            quote = self.text_commands.get(phrase.lower())
+            if quote in quotes:
+                quotes[quote] += 1
+                if quotes[quote] % 2:
+                    return phrase
+            return phrase if match.group("next") else phrase + marks
+
+        return self._closing_cmd_regex.sub(replace, text)
 
     def process_text(self, text: str) -> tuple[str, list[str]]:
         """
@@ -297,6 +324,7 @@ class CommandProcessor:
                 segment_text.strip(),
                 flags=re.IGNORECASE,
             )
+            segment_text = self._drop_marks_after_quotes_and_brackets(segment_text)
             processed_text = segment_text.strip()
 
             # Handle action commands

@@ -627,6 +627,8 @@ class TestStandaloneCommandPunctuation(unittest.TestCase):
             ("say quote hello quote period new line", 'say " hello ".\n'),
             ("say quote hello quote period new paragraph next", 'say " hello ".\n\n next'),
             ("say single quote hello single quote.", "say ' hello '."),
+            ("say quote, hello quote, and go", 'say " hello ", and go'),
+            ("open parenthesis a close parenthesis, open parenthesis b", "( a ), ( b"),
         ]
         for input_text, expected in cases:
             with self.subTest(input_text=input_text):
@@ -635,11 +637,15 @@ class TestStandaloneCommandPunctuation(unittest.TestCase):
                 self.assertEqual(actions, [])
 
     def test_punctuation_after_opening_mark_is_consumed(self) -> None:
-        """An engine mark after an opening bracket or a dash is still phrasing."""
+        """An engine mark after an opening mark or before a dictated one is still phrasing."""
         cases = [
             ("see open parenthesis, yes", "see ( yes"),
             ("one dash, two", "one - two"),
             ("Close parenthesis.", ")"),
+            ("say quote, hello quote.", 'say " hello ".'),
+            ("see open parenthesis yes close parenthesis, period", "see ( yes )."),
+            ("Close parenthesis, new line.", ") \n"),
+            ("say quote hello quote, period", 'say " hello ".'),
         ]
         for input_text, expected in cases:
             with self.subTest(input_text=input_text):
