@@ -81,6 +81,43 @@ class TestFilterNonSpeech(unittest.TestCase):
         # This is actual speech content, should pass through
         self.assertIn("Thank", result)
 
+    def test_parenthesized_audio_tags(self):
+        # whisper.cpp also writes sounds as "(click)", not only "[MUSIC]"
+        for text in (
+            "(click)",
+            " (Keyboard clicking)\n",
+            "(speaking in foreign language)",
+            "(click) (click)",
+            "(música)",
+            "(drum beating).",
+            "(click)!",
+            "(high-pitched noise)",
+            "(की-बोर्ड की आवाज़)",
+            "( )",
+            "(संगीत)",
+            "(mu\u0301sica)",
+            "(Hintergrundgeräusche)",
+            "(キーボードを打つ音)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_filter_non_speech(text), "")
+
+    def test_parenthesized_speech_is_kept(self):
+        for text in (
+            "Send it tomorrow (not today)",
+            "(optional) The second argument",
+            "(ask me if the second argument is unclear)",
+            "(555) 0100",
+            "(2026)",
+            "(yes, of course)",
+            "(x+y)",
+            "(--help)\n",
+            "(H₂O)",
+            "(明日は朝早いので今日はここまでにしましょう)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(_filter_non_speech(text), text)
+
     def test_mixed_content(self):
         # Test that normal speech content is preserved
         result = _filter_non_speech("Hello, how are you?")
