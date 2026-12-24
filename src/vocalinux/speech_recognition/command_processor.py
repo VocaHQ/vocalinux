@@ -35,6 +35,11 @@ _EDGE_PUNCTUATION = ".,!?;:…"
 # the end-of-utterance case is handled by a pre-pass on the raw segment.
 _TRAILING_PUNCTUATION = r"(?:[,.!?;:…]+(?=\s))?"
 
+# Marks after these belong to the sentence ("( yes ), and then go"), so they
+# stay.  A quote is here because the spoken phrase is the same for the opening
+# and the closing one.
+_CLOSING_REPLACEMENTS = {")", "]", "}", '"', "'"}
+
 # Base English text commands (always present).
 _BASE_TEXT_COMMANDS = {
     # Line commands
@@ -127,9 +132,13 @@ class CommandProcessor:
         """Compile regex patterns for command matching."""
         # Longer phrases first so alternation prefers "punto interrogativo" over "punto"
         text_keys = sorted(self.text_commands.keys(), key=len, reverse=True)
-        self._text_cmd_alternation = "|".join(re.escape(cmd) for cmd in text_keys)
-        text_cmd_pattern = r"\b(" + self._text_cmd_alternation + r")\b"
+        text_cmd_pattern = r"\b(" + "|".join(re.escape(cmd) for cmd in text_keys) + r")\b"
         self.text_cmd_regex = re.compile(text_cmd_pattern, re.IGNORECASE)
+        self._phrasing_cmd_alternation = "|".join(
+            re.escape(cmd)
+            for cmd in text_keys
+            if self.text_commands[cmd] not in _CLOSING_REPLACEMENTS
+        )
 
         # Create regex pattern for action commands
         action_cmd_pattern = (
@@ -278,12 +287,12 @@ class CommandProcessor:
             segment_text = core if core and not residual.strip() else text
 
             # End-of-utterance form of _TRAILING_PUNCTUATION: a segment that
-            # ends with a command plus engine marks ("hello new line.") has
+            # ends with such a command plus engine marks ("hello new line.") has
             # no following whitespace for the eater to see, so strip the run
             # here.  Runs at end-of-string mid-loop are left alone — a mark
             # there may have been produced by another command's replacement.
             segment_text = re.sub(
-                r"(\b(?:" + self._text_cmd_alternation + r")\b)[,.!?;:…]+$",
+                r"(\b(?:" + self._phrasing_cmd_alternation + r")\b)[,.!?;:…]+$",
                 r"\1",
                 segment_text.strip(),
                 flags=re.IGNORECASE,
@@ -329,6 +338,10 @@ class CommandProcessor:
                             replacement,
                             processed_text,
                             flags=re.IGNORECASE,
+                        )
+                    elif replacement in _CLOSING_REPLACEMENTS:
+                        processed_text = re.sub(
+                            cmd_pattern, replacement, processed_text, flags=re.IGNORECASE
                         )
                     else:
                         processed_text = re.sub(
