@@ -7,7 +7,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from vocalinux.ui import tray_host
-from vocalinux.ui.tray_host import has_xembed_tray, is_wayland_session, tray_host_missing
+from vocalinux.ui.tray_host import (
+    has_xembed_tray,
+    is_gnome_desktop,
+    is_wayland_session,
+    tray_host_missing,
+)
 
 
 def _never_called() -> bool:
@@ -105,6 +110,36 @@ def _fake_xlib(
     xlib.XInternAtom.return_value = atom
     xlib.XGetSelectionOwner.return_value = owner
     return xlib
+
+
+class TestIsGnomeDesktop:
+    """GNOME desktop detection from XDG_CURRENT_DESKTOP.
+
+    The GMenu (glib) backend serves its menu over org.gtk.Menus, which the
+    GNOME Shell AppIndicator extension cannot read; on GNOME the tray must
+    fall back to the GTK 3 backend.
+    """
+
+    @pytest.mark.parametrize(
+        "env, expected",
+        [
+            ({"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, True),
+            ({"XDG_CURRENT_DESKTOP": "GNOME"}, True),
+            ({"XDG_CURRENT_DESKTOP": "gnome-classic"}, True),
+            ({"XDG_CURRENT_DESKTOP": "KDE"}, False),
+            ({"XDG_CURRENT_DESKTOP": "XFCE"}, False),
+            ({"XDG_CURRENT_DESKTOP": ""}, False),
+            ({}, False),
+        ],
+    )
+    def test_detection(self, env: Dict[str, str], expected: bool) -> None:
+        assert is_gnome_desktop(env) is expected
+
+    def test_defaults_to_process_environment(self) -> None:
+        with patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}, clear=True):
+            assert is_gnome_desktop() is True
+        with patch.dict("os.environ", {"XDG_CURRENT_DESKTOP": "KDE"}, clear=True):
+            assert is_gnome_desktop() is False
 
 
 class TestHasXembedTray:
