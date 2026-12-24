@@ -330,7 +330,7 @@ def _supports_whispercpp_abort_callback(model_class: type) -> bool:
 def _is_audio_tag(label: str) -> bool:
     """Return whether the text inside parentheses is short enough for a sound."""
     # A hyphen only joins two words, so a flag like --help is no label.
-    words = re.sub(r"(?<=\w)-(?=\w)", " ", label).split()
+    words = re.sub(r"(?<=[^\s-])-(?=[^\s-])", " ", label).split()
     return 1 <= len(words) <= 5 and all(_is_tag_word(word) for word in words)
 
 

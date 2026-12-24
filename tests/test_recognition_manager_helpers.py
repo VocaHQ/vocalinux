@@ -92,6 +92,7 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(drum beating).",
             "(click)!",
             "(high-pitched noise)",
+            "(की-बोर्ड की आवाज़)",
             "( )",
             "(संगीत)",
             "(mu\u0301sica)",
