@@ -614,6 +614,46 @@ class TestStandaloneCommandPunctuation(unittest.TestCase):
                 self.assertEqual(result, expected)
                 self.assertEqual(actions, [])
 
+    def test_punctuation_after_closing_mark_is_kept(self) -> None:
+        """A mark after a closing bracket or quote ends the clause (#1093)."""
+        cases = [
+            (
+                "see open parenthesis yes close parenthesis, and then go",
+                "see ( yes ), and then go",
+            ),
+            ("see open parenthesis yes close parenthesis.", "see ( yes )."),
+            ("use open bracket one close bracket; then stop", "use [ one ]; then stop"),
+            ("is it open brace x close brace? Yes", "is it { x }? Yes"),
+            ("you said open bracket yes close bracket? new line", "you said [ yes ]? \n"),
+            ("say quote hello quote period new line", 'say " hello ".\n'),
+            ("say quote hello quote period new paragraph next", 'say " hello ".\n\n next'),
+            ("say single quote hello single quote.", "say ' hello '."),
+            ("say quote, hello quote, and go", 'say " hello ", and go'),
+            ("open parenthesis a close parenthesis, open parenthesis b", "( a ), ( b"),
+        ]
+        for input_text, expected in cases:
+            with self.subTest(input_text=input_text):
+                result, actions = self.processor.process_text(input_text)
+                self.assertEqual(result, expected)
+                self.assertEqual(actions, [])
+
+    def test_punctuation_after_opening_mark_is_consumed(self) -> None:
+        """An engine mark after an opening mark or before a dictated one is still phrasing."""
+        cases = [
+            ("see open parenthesis, yes", "see ( yes"),
+            ("one dash, two", "one - two"),
+            ("Close parenthesis.", ")"),
+            ("say quote, hello quote.", 'say " hello ".'),
+            ("see open parenthesis yes close parenthesis, period", "see ( yes )."),
+            ("Close parenthesis, new line.", ") \n"),
+            ("say quote hello quote, period", 'say " hello ".'),
+        ]
+        for input_text, expected in cases:
+            with self.subTest(input_text=input_text):
+                result, actions = self.processor.process_text(input_text)
+                self.assertEqual(result, expected)
+                self.assertEqual(actions, [])
+
     def test_trailing_punct_eaten_only_before_space_or_end(self) -> None:
         """A dot glued to following text is not sentence punctuation."""
         result, actions = self.processor.process_text("use new paragraph.done")
