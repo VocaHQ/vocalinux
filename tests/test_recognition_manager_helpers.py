@@ -90,6 +90,9 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(click) (click)",
             "(música)",
             "(drum beating).",
+            "(click)!",
+            "(संगीत)",
+            "(mu\u0301sica)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(_filter_non_speech(text), "")
@@ -101,6 +104,7 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(ask me if the second argument is unclear)",
             "(555) 0100",
             "(2026)",
+            "(yes, of course)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(_filter_non_speech(text), text)

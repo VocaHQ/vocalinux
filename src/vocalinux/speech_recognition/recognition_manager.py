@@ -326,6 +326,11 @@ def _supports_whispercpp_abort_callback(model_class: type) -> bool:
     return _WHISPERCPP_ABORT_CALLBACK_SUPPORT[model_class]
 
 
+# A letter, then anything but spaces, digits and sentence marks, so combining
+# marks (Hindi vowel signs, decomposed accents) stay in the word.
+_TAG_WORD = r"[^\W\d_][^\s\d_()\[\].,!?;:…-]*"
+
+
 def _filter_non_speech(text: str) -> str:
     """
     Filter out non-speech tokens from transcription results.
@@ -362,7 +367,7 @@ def _filter_non_speech(text: str) -> str:
         r"^\[.*\]$",  # Any bracketed token like [MUSIC], [APPLAUSE]
         # Nothing but short audio tags like (click), (keyboard clicking). Longer
         # text or digits in parentheses can be real speech.
-        r"^(?:\(\s*[^\W\d_]+(?:[\s'-]+[^\W\d_]+){0,4}\s*\)[\s.,]*)+$",
+        rf"^(?:\(\s*{_TAG_WORD}(?:[\s-]+{_TAG_WORD}){{0,4}}\s*\)[\s.,!?;:…]*)+$",
         r"^[\s\[\]{}()<>@#$%^&*\-_+=|\\~`\"\'\.,!?;:]+$",  # Pure punctuation
         r"^[♪♫♬♩♭♮♯]+$",  # Music notes
         r"^[「」『』]+$",  # Japanese brackets
