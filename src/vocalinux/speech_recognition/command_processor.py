@@ -146,9 +146,11 @@ class CommandProcessor:
         self._closing_cmd_regex = re.compile(
             r"\b("
             + alternation(lambda out: out in _CLOSING_REPLACEMENTS)
-            + r")\b([,.!?;:…]+(?=\s|$))?(?=(?:\s+(?P<next>"
-            + alternation(lambda out: out in _ATTACH_LEFT_REPLACEMENTS or "\n" in out)
-            + r")\b)?)",
+            + r")\b([,.!?;:…]+(?=\s|$))?(?=(?:\s+(?:(?P<mark>"
+            + alternation(lambda out: out in _ATTACH_LEFT_REPLACEMENTS)
+            + r")|(?P<line_break>"
+            + alternation(lambda out: "\n" in out)
+            + r"))\b)?)",
             re.IGNORECASE,
         )
 
@@ -165,7 +167,10 @@ class CommandProcessor:
         self.format_cmd_regex = re.compile(format_cmd_pattern, re.IGNORECASE)
 
     def _drop_marks_after_quotes_and_brackets(self, text: str) -> str:
-        """Drop engine marks after an opening quote or before a dictated mark or break."""
+        """Drop engine marks after an opening quote or before a dictated mark.
+
+        A comma goes before a line break too; a mark that ends a sentence stays.
+        """
         quotes = dict.fromkeys(_QUOTES, 0)
 
         def replace(match: re.Match[str]) -> str:
@@ -175,7 +180,9 @@ class CommandProcessor:
                 quotes[quote] += 1
                 if quotes[quote] % 2:
                     return phrase
-            return phrase if match.group("next") else phrase + marks
+            if match.group("mark") or (match.group("line_break") and marks == ","):
+                return phrase
+            return phrase + marks
 
         return self._closing_cmd_regex.sub(replace, text)
 

@@ -624,6 +624,7 @@ class TestStandaloneCommandPunctuation(unittest.TestCase):
             ("see open parenthesis yes close parenthesis.", "see ( yes )."),
             ("use open bracket one close bracket; then stop", "use [ one ]; then stop"),
             ("is it open brace x close brace? Yes", "is it { x }? Yes"),
+            ("you said open bracket yes close bracket? new line", "you said [ yes ]? \n"),
             ("say quote hello quote period new line", 'say " hello ".\n'),
             ("say quote hello quote period new paragraph next", 'say " hello ".\n\n next'),
             ("say single quote hello single quote.", "say ' hello '."),
