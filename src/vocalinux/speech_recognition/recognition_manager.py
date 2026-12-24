@@ -331,7 +331,7 @@ def _filter_non_speech(text: str) -> str:
     Filter out non-speech tokens from transcription results.
 
     This handles cases where whisper.cpp outputs special tokens like
-    [BLANK_AUDIO], music notes, or other non-speech artifacts when
+    [BLANK_AUDIO] or (click), music notes, or other non-speech artifacts when
     transcribing silent or ambiguous audio.
 
     A trailing newline returned by the upstream transcription service is
@@ -360,6 +360,9 @@ def _filter_non_speech(text: str) -> str:
     non_speech_patterns = [
         r"^\[BLANK_AUDIO\]$",
         r"^\[.*\]$",  # Any bracketed token like [MUSIC], [APPLAUSE]
+        # Nothing but short audio tags like (click), (keyboard clicking). Longer
+        # text or digits in parentheses can be real speech.
+        r"^(?:\(\s*[^\W\d_]+(?:[\s'-]+[^\W\d_]+){0,4}\s*\)[\s.,]*)+$",
         r"^[\s\[\]{}()<>@#$%^&*\-_+=|\\~`\"\'\.,!?;:]+$",  # Pure punctuation
         r"^[♪♫♬♩♭♮♯]+$",  # Music notes
         r"^[「」『』]+$",  # Japanese brackets
