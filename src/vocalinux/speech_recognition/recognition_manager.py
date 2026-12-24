@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -326,9 +327,22 @@ def _supports_whispercpp_abort_callback(model_class: type) -> bool:
     return _WHISPERCPP_ABORT_CALLBACK_SUPPORT[model_class]
 
 
-# A letter, then anything but spaces, digits and sentence marks, so combining
-# marks (Hindi vowel signs, decomposed accents) stay in the word.
-_TAG_WORD = r"[^\W\d_][^\s\d_()\[\].,!?;:…-]*"
+def _is_audio_tag(label: str) -> bool:
+    """Return whether the text inside parentheses is short enough for a sound."""
+    words = label.replace("-", " ").split()
+    return 1 <= len(words) <= 5 and all(_is_tag_word(word) for word in words)
+
+
+def _is_tag_word(word: str) -> bool:
+    """Return whether a word is letters only and of ordinary length."""
+    # Combining marks are part of a word: Hindi vowel signs, decomposed accents.
+    if not word[0].isalpha() or not all(
+        char in "'’" or unicodedata.category(char)[0] in "LM" for char in word
+    ):
+        return False
+    # Japanese and Chinese have no spaces, so a whole sentence looks like one
+    # word. Their characters are wide and count twice.
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in word) <= 24
 
 
 def _filter_non_speech(text: str) -> str:
@@ -365,9 +379,6 @@ def _filter_non_speech(text: str) -> str:
     non_speech_patterns = [
         r"^\[BLANK_AUDIO\]$",
         r"^\[.*\]$",  # Any bracketed token like [MUSIC], [APPLAUSE]
-        # Nothing but short audio tags like (click), (keyboard clicking). Longer
-        # text or digits in parentheses can be real speech.
-        rf"^(?:\(\s*{_TAG_WORD}(?:[\s-]+{_TAG_WORD}){{0,4}}\s*\)[\s.,!?;:…]*)+$",
         r"^[\s\[\]{}()<>@#$%^&*\-_+=|\\~`\"\'\.,!?;:]+$",  # Pure punctuation
         r"^[♪♫♬♩♭♮♯]+$",  # Music notes
         r"^[「」『』]+$",  # Japanese brackets
@@ -381,6 +392,14 @@ def _filter_non_speech(text: str) -> str:
         if re.match(pattern, probe, re.IGNORECASE):
             logger.debug(f"Filtered non-speech token: '{probe}'")
             return ""
+
+    # Nothing but short audio tags like (click), (keyboard clicking). Longer
+    # text, digits or symbols in parentheses can be real speech.
+    if re.fullmatch(r"(?:\([^()]*\)[\s.,!?;:…]*)+", probe) and all(
+        _is_audio_tag(label) for label in re.findall(r"\(([^()]*)\)", probe)
+    ):
+        logger.debug(f"Filtered non-speech token: '{probe}'")
+        return ""
 
     # Check if text has enough actual speech content
     # At least 30% of characters should be alphanumeric or common speech punctuation

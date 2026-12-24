@@ -93,6 +93,8 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(click)!",
             "(संगीत)",
             "(mu\u0301sica)",
+            "(Hintergrundgeräusche)",
+            "(キーボードを打つ音)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(_filter_non_speech(text), "")
@@ -105,6 +107,9 @@ class TestFilterNonSpeech(unittest.TestCase):
             "(555) 0100",
             "(2026)",
             "(yes, of course)",
+            "(x+y)",
+            "(H₂O)",
+            "(明日は朝早いので今日はここまでにしましょう)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(_filter_non_speech(text), text)
