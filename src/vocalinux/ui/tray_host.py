@@ -34,6 +34,20 @@ def is_wayland_session(environ: Optional[Mapping[str, str]] = None) -> bool:
     return bool(env.get("WAYLAND_DISPLAY"))
 
 
+def is_gnome_desktop(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Return True when the session desktop is GNOME (Mutter).
+
+    GNOME's tray support (the AppIndicator shell extension) renders SNI menus
+    over the classic ``com.canonical.dbusmenu`` protocol only. The GTK-free
+    libayatana-appindicator-glib backend serves its menu over ``org.gtk.Menus``
+    instead, so on GNOME its icon appears but its menu never opens. Detecting
+    GNOME lets the tray prefer the GTK 3 AppIndicator backend there, whose
+    ``com.canonical.dbusmenu`` menu the extension renders.
+    """
+    env = os.environ if environ is None else environ
+    return "gnome" in env.get("XDG_CURRENT_DESKTOP", "").lower()
+
+
 def has_xembed_tray(display_name: Optional[str] = None) -> bool:
     """Return True when an XEmbed system tray manager is running.
 

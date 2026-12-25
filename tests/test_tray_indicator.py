@@ -1516,6 +1516,40 @@ class TestAppIndicatorImportFallback(unittest.TestCase):
         self.assertIs(tray.AppIndicator, sentinel)
         self.assertTrue(tray.INDICATOR_USES_GMENU)
 
+    def test_prefers_gtk3_on_gnome_desktop_even_when_glib_available(self):
+        # The GNOME Shell AppIndicator extension reads com.canonical.dbusmenu
+        # only; the glib backend serves org.gtk.Menus, so its menu never opens
+        # on GNOME. The GTK 3 backend must win there.
+        sentinel = MagicMock(name="AyatanaAppIndicator3")
+        sys.modules["gi"] = mock_gi
+        sys.modules["gi.repository"] = self._fake_repository(
+            AyatanaAppIndicatorGlib=MagicMock(name="AyatanaAppIndicatorGlib"),
+            AyatanaAppIndicator3=sentinel,
+        )
+
+        with patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}):
+            import vocalinux.ui.tray_indicator as tray
+
+        self.assertIs(tray.AppIndicator, sentinel)
+        self.assertFalse(tray.INDICATOR_USES_GMENU)
+
+    def test_glib_backend_override_wins_on_gnome_desktop(self):
+        sentinel = MagicMock(name="AyatanaAppIndicatorGlib")
+        sys.modules["gi"] = mock_gi
+        sys.modules["gi.repository"] = self._fake_repository(
+            AyatanaAppIndicatorGlib=sentinel,
+            AyatanaAppIndicator3=MagicMock(name="AyatanaAppIndicator3"),
+        )
+
+        with patch.dict(
+            os.environ,
+            {"XDG_CURRENT_DESKTOP": "ubuntu:GNOME", "VOCALINUX_TRAY_BACKEND": "glib"},
+        ):
+            import vocalinux.ui.tray_indicator as tray
+
+        self.assertIs(tray.AppIndicator, sentinel)
+        self.assertTrue(tray.INDICATOR_USES_GMENU)
+
     def test_appimage_skips_appindicator_glib(self):
         sentinel = MagicMock(name="AyatanaAppIndicator3")
         sys.modules["gi"] = mock_gi

@@ -16,6 +16,7 @@ from typing import Any, Callable, Optional, Sequence, cast
 import gi
 
 from ..utils.host_process import host_env, running_from_appimage
+from .tray_host import is_gnome_desktop
 
 # Import GTK
 gi.require_version("Gtk", "3.0")
@@ -32,7 +33,17 @@ gi.require_version("Gtk", "3.0")
 # StatusNotifierItem on modern KDE Plasma, leaving the tray icon invisible
 # with no error logged.
 INDICATOR_USES_GMENU = False
-if not running_from_appimage():
+# The GTK-free glib backend serves its menu over the org.gtk.Menus D-Bus
+# protocol. GNOME's tray (the AppIndicator shell extension) reads only
+# com.canonical.dbusmenu, so on GNOME that backend's icon appears but its
+# menu never opens. Prefer it everywhere except GNOME, where the GTK 3
+# backend's com.canonical.dbusmenu menu renders.
+# VOCALINUX_TRAY_BACKEND=gtk3|glib|auto forces a backend regardless; auto
+# (the default) keeps the GNOME detection in play.
+_tray_backend = os.environ.get("VOCALINUX_TRAY_BACKEND", "auto").lower()
+if _tray_backend == "auto" and is_gnome_desktop():
+    _tray_backend = "gtk3"
+if not running_from_appimage() and _tray_backend != "gtk3":
     try:
         gi.require_version("AyatanaAppIndicatorGlib", "2.0")
         from gi.repository import AyatanaAppIndicatorGlib as AppIndicator
