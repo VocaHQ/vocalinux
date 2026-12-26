@@ -24,6 +24,8 @@ Works on common desktop environments (GNOME, KDE, Xfce, Cinnamon, MATE, LXQt). M
 | Blue (on) | Listening |
 | Orange | Processing speech |
 
+On layer-shell Wayland desktops, a display disconnect may hide the dictation overlay without closing the tray app, so use the system tray menu if you want to quit.
+
 ### Dictation formatting
 
 Vocalinux capitalizes the start of dictation and letters after `.`, `!`, or `?`. Each completed utterance leaves a trailing space so the next session does not glue onto the previous sentence.

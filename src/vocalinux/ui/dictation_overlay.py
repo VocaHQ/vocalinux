@@ -152,6 +152,8 @@ class DictationOverlay:
         self._ripple_phase = 1.0
         self._gtk_ready = False
         self._use_layer_shell = False
+        self._layer_recovery_pending = False
+        self._layer_recovery_attempted = False
 
         try:
             self._init_gtk_window()
@@ -325,6 +327,13 @@ class DictationOverlay:
         On KDE Plasma Wayland without layer shell, closing an unexpected
         fallback window hides it without quitting the tray app (#1060).
         """
+        if self._use_layer_shell:
+            logger.info("Compositor closed the dictation overlay layer surface")
+            self._stop_animation()
+            if self._window is not None and self._window.get_visible():
+                self._window.hide()
+            self._queue_layer_recovery()
+            return True
         if self._kde_wayland_without_layer_shell():
             logger.info(
                 "Hiding fallback dictation overlay on KDE Plasma Wayland "
@@ -345,6 +354,24 @@ class DictationOverlay:
             self._GLib.idle_add(self._run_close_request)
         return True
 
+    def _queue_layer_recovery(self) -> None:
+        if (
+            self._layer_recovery_pending
+            or self._layer_recovery_attempted
+            or not self.controller.visible
+        ):
+            return
+        self._layer_recovery_pending = True
+        self._GLib.idle_add(self._recover_layer_surface)
+
+    def _recover_layer_surface(self) -> bool:
+        self._layer_recovery_pending = False
+        if self._gtk_ready and self._window is not None and self.controller.visible:
+            # A compositor without an output may immediately close the new surface.
+            self._layer_recovery_attempted = True
+            self._sync_window()
+        return False
+
     def _run_close_request(self) -> bool:
         """Run the close callback from the main loop (one-shot idle source).
 
@@ -363,8 +390,12 @@ class DictationOverlay:
             self._on_realize(widget)
 
     def _on_screen_geometry_changed(self, *_args: object) -> None:
-        """Re-run fallback placement when monitors or resolution change."""
-        if not self._use_layer_shell and self._window is not None and self._window.get_visible():
+        """Retry a closed layer surface or update fallback placement."""
+        if self._use_layer_shell:
+            self._layer_recovery_attempted = False
+            if self._window is not None and not self._window.get_visible():
+                self._queue_layer_recovery()
+        elif self._window is not None and self._window.get_visible():
             self._layout_bottom_strip()
 
     def _on_composited_changed(self, *_args: object) -> None:
@@ -449,6 +480,7 @@ class DictationOverlay:
 
         mode = self.controller.mode
         if mode is None:
+            self._layer_recovery_attempted = False
             self._stop_animation()
             if not self.controller.enabled or not self._display_is_wayland():
                 # Turned off: nothing maps the window again until it is

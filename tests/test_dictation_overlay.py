@@ -1320,6 +1320,48 @@ class TestInitGtkWindowWithMocks(unittest.TestCase):
         mocks["window"].show_all.assert_not_called()
         overlay.destroy()
 
+    def test_kde_wayland_layer_shell_delete_recovers_active_overlay(self) -> None:
+        mocks = self._install_gi_mocks()
+        self._set_display_gtype(mocks, "GdkWaylandDisplay")
+        win = mocks["window"]
+        win.get_visible.return_value = False
+        win.show_all.side_effect = lambda: setattr(win.get_visible, "return_value", True)
+        win.hide.side_effect = lambda: setattr(win.get_visible, "return_value", False)
+        pending = []
+        mocks["glib"].idle_add.side_effect = pending.append
+        on_close = MagicMock()
+        shell = _FakeLayerShell()
+        with (
+            patch("vocalinux.ui.dictation_overlay._is_kde_session", return_value=True),
+            patch("vocalinux.ui.dictation_overlay._try_import_layer_shell", return_value=shell),
+        ):
+            overlay = DictationOverlay(on_close_request=on_close)
+            pending.pop()()  # Startup prewarm.
+            overlay.on_recognition_state(RecognitionState.LISTENING)
+            win.reset_mock()
+            self.assertTrue(overlay._on_delete_event(win, MagicMock()))
+            self.assertFalse(win.get_visible())
+            self.assertIsNone(overlay._anim_id)
+            self.assertFalse(overlay._close_request_pending)
+            overlay._on_delete_event(win, MagicMock())
+            self.assertEqual(len(pending), 1)
+            self.assertFalse(pending.pop()())
+            win.show_all.assert_called_once()
+            win.set_opacity.assert_called_once_with(1.0)
+            self.assertIsNotNone(overlay._anim_id)
+
+            overlay.on_recognition_state(RecognitionState.IDLE)
+            overlay._on_delete_event(win, MagicMock())
+            self.assertFalse(win.get_visible())
+            self.assertFalse(pending)
+            overlay.on_recognition_state(RecognitionState.LISTENING)
+            overlay._on_delete_event(win, MagicMock())
+            overlay.destroy()
+            self.assertFalse(pending.pop()())
+            self.assertEqual(win.show_all.call_count, 2)
+            win.present.assert_not_called()
+            on_close.assert_not_called()
+
     def test_kde_x11_without_layer_shell_keeps_overlay_window(self) -> None:
         """KDE Plasma on X11 keeps the override-redirect overlay without GtkLayerShell."""
         mocks = self._install_gi_mocks()
