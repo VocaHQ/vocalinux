@@ -159,6 +159,21 @@ class TestCommandProcessor(unittest.TestCase):
             ("Paste ... and, Copy.", "... and,", ["paste", "copy"]),
             ("Paste … THEN, Copy.", "… THEN,", ["paste", "copy"]),
             ("Uppercase. Paste ... and, Copy.", " ... and,", ["paste", "copy"]),
+            (
+                "Paste uppercase. Select all ... and, Copy.",
+                " ... and,",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste new line uppercase. Select all ... then, copy.",
+                "\n",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste period uppercase! Select all … then, copy.",
+                ".",
+                ["paste", "select_all", "copy"],
+            ),
             ("Lowercase paste … then, copy", " … then,", ["paste", "copy"]),
             ("Capitalize berlin uppercase. Paste ... and, Copy.", "Berlin", ["paste", "copy"]),
             ("meeting notes uppercase. Copy.", "meeting notes", ["copy"]),

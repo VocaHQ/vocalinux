@@ -356,8 +356,9 @@ class CommandProcessor:
                 flags=re.IGNORECASE,
             )
 
-            if trailing_actions:
-                # Sentence punctuation on a dangling format command is not dictated.
+            if trailing_actions or fallback_text:
+                # A dangling modifier can also occur between actions. Its punctuation
+                # must not displace dictation saved from the end of the chain.
                 processed_text = re.sub(
                     self.format_cmd_regex.pattern + r"[,.!?;:…]+$",
                     r"\1",
