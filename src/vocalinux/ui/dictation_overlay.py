@@ -152,6 +152,8 @@ class DictationOverlay:
         self._ripple_phase = 1.0
         self._gtk_ready = False
         self._use_layer_shell = False
+        self._layer_recovery_pending = False
+        self._layer_recovery_attempted = False
 
         try:
             self._init_gtk_window()
@@ -325,6 +327,13 @@ class DictationOverlay:
         On KDE Plasma Wayland without layer shell, closing an unexpected
         fallback window hides it without quitting the tray app (#1060).
         """
+        if self._use_layer_shell:
+            logger.info("Compositor closed the dictation overlay layer surface")
+            self._stop_animation()
+            if self._window is not None and self._window.get_visible():
+                self._window.hide()
+            self._queue_layer_recovery()
+            return True
         if self._kde_wayland_without_layer_shell():
             logger.info(
                 "Hiding fallback dictation overlay on KDE Plasma Wayland "
@@ -345,6 +354,22 @@ class DictationOverlay:
             self._GLib.idle_add(self._run_close_request)
         return True
 
+    def _queue_layer_recovery(self) -> None:
+        if (
+            self._layer_recovery_pending
+            or self._layer_recovery_attempted
+            or not self.controller.visible
+        ):
+            return
+        self._layer_recovery_pending = True
+        self._GLib.idle_add(self._recover_layer_surface)
+
+    def _recover_layer_surface(self) -> bool:
+        self._layer_recovery_pending = False
+        if self._gtk_ready and self._window is not None and self.controller.visible:
+            self._sync_window(allow_layer_recovery=True)
+        return False
+
     def _run_close_request(self) -> bool:
         """Run the close callback from the main loop (one-shot idle source).
 
@@ -363,8 +388,12 @@ class DictationOverlay:
             self._on_realize(widget)
 
     def _on_screen_geometry_changed(self, *_args: object) -> None:
-        """Re-run fallback placement when monitors or resolution change."""
-        if not self._use_layer_shell and self._window is not None and self._window.get_visible():
+        """Retry a closed layer surface or update fallback placement."""
+        if self._use_layer_shell:
+            self._layer_recovery_attempted = False
+            if self._window is not None and not self._window.get_visible():
+                self._queue_layer_recovery()
+        elif self._window is not None and self._window.get_visible():
             self._layout_bottom_strip()
 
     def _on_composited_changed(self, *_args: object) -> None:
@@ -436,7 +465,7 @@ class DictationOverlay:
                 pass
             self._window = None
 
-    def _sync_window(self) -> None:
+    def _sync_window(self, *, allow_layer_recovery: bool = False) -> None:
         """Show/hide and restyle the GTK window from controller state."""
         if not self._gtk_ready or self._window is None:
             return
@@ -449,6 +478,7 @@ class DictationOverlay:
 
         mode = self.controller.mode
         if mode is None:
+            self._layer_recovery_attempted = False
             self._stop_animation()
             if not self.controller.enabled or not self._display_is_wayland():
                 # Turned off: nothing maps the window again until it is
@@ -486,7 +516,23 @@ class DictationOverlay:
             self._layout_bottom_strip()
 
         if not self._window.get_visible():
+            if self._use_layer_shell:
+                if self._layer_recovery_pending or (
+                    self._layer_recovery_attempted and not allow_layer_recovery
+                ):
+                    self._stop_animation()
+                    return
+                # Older gtk-layer-shell can block waiting for configure without an output.
+                display = self._window.get_display()
+                if display is None or display.get_n_monitors() == 0:
+                    self._stop_animation()
+                    return
+                if allow_layer_recovery:
+                    self._layer_recovery_attempted = True
             self._map_passive()
+            # The compositor can synchronously close the layer surface during show_all().
+            if self._use_layer_shell and (self._window is None or not self._window.get_visible()):
+                return
 
         try:
             self._window.set_opacity(1.0)
