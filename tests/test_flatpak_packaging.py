@@ -408,6 +408,23 @@ def test_the_overlay_layer_shell_typelib_is_bundled() -> None:
     assert "--env=GI_TYPELIB_PATH=/app/lib/girepository-1.0" in manifest["finish-args"]
 
 
+def test_xprop_is_bundled() -> None:
+    """focused_window.read_wm_class() falls back to `xdotool getwindowclassname`
+    without xprop, and that aborts on a window with no WM_CLASS (#1124). The
+    GNOME runtime does not ship xprop, so the manifest has to build it."""
+    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    modules = [m for m in manifest["modules"] if isinstance(m, dict)]
+    xprop = next((m for m in modules if m["name"] == "xprop"), None)
+    assert xprop, "the Flatpak manifest has no xprop module"
+    (source,) = xprop["sources"]
+    assert source["type"] == "archive"
+    assert re.fullmatch(
+        r"https://www\.x\.org/releases/individual/app/xprop-[\d.]+\.tar\.xz",
+        source["url"],
+    ), f"{source['url']} is not an X.Org release tarball"
+    assert re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+
+
 def test_a_lock_refresh_reaches_the_flatpak_build() -> None:
     """The manifest is generated from requirements/, so a change there changes
     what the Flatpak ships. Without the path filter, `just lock` could move

@@ -104,6 +104,17 @@ modules:
         url: https://github.com/jordansissel/xdotool/archive/refs/tags/v3.20211022.1.tar.gz
         sha256: 82b15a944a5e82fee15e0f6116bd9f642bc3d0bb6989fc0ca5ad9dfe35de0847
 
+  # Reads WM_CLASS; xdotool getwindowclassname aborts on windows without one
+  # (#1124). Not in the GNOME runtime.
+  - name: xprop
+    buildsystem: autotools
+    cleanup:
+      - /share/man
+    sources:
+      - type: archive
+        url: https://www.x.org/releases/individual/app/xprop-1.2.8.tar.xz
+        sha256: d689e2adb7ef7b439f6469b51cda8a7daefc83243854c2a3b8f84d0f029d67ee
+
   # Wayland clipboard for bulk paste (wl-copy + ydotool Ctrl+V).
   - name: wl-clipboard
     buildsystem: meson
