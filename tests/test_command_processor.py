@@ -140,6 +140,8 @@ class TestCommandProcessor(unittest.TestCase):
             ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
             ("Capitalize berlin select all ... then copy", "Berlin", ["select_all", "copy"]),
             ("Capitalize berlin. Select all, then, copy.", "Berlin.", ["select_all", "copy"]),
+            ("Capitalize berlin. Select all ... then, copy.", "Berlin.", ["select_all", "copy"]),
+            ("Uppercase berlin select all … AND, copy", "BERLIN", ["select_all", "copy"]),
             ("Capitalize berlin select all and, copy", "Berlin", ["select_all", "copy"]),
             ("new line uppercase copy", "\n", ["copy"]),
             ("period uppercase copy", ".", ["copy"]),

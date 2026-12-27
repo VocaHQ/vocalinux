@@ -323,11 +323,11 @@ class CommandProcessor:
                 if not suffix.strip(separators):
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
-                # A comma can follow a bare connector ("then,"), but keep
-                # punctuation on both sides ("... and,") as dictation.
-                connector = re.fullmatch(
-                    r"(?:[,.!?;:…]+\s+)?(?:and|then)|(?:and|then),", suffix, re.I
-                )
+                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
+                # "... then," can join actions after formatted text. After
+                # a leading action ("Paste ... and, Copy.") it is dictation.
+                if connector and suffix[0] in _EDGE_PUNCTUATION and suffix.endswith(","):
+                    connector = self.format_cmd_regex.search(prefix)
                 if suffix and not (trailing_actions and connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
