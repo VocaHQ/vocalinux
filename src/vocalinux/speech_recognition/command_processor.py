@@ -356,14 +356,12 @@ class CommandProcessor:
                 flags=re.IGNORECASE,
             )
 
+            # Only recognizer punctuation is eligible for removal, never a mark
+            # produced by expanding a spoken command such as "period".
+            terminal_mark = None
             if trailing_actions or fallback_text:
-                # A dangling modifier can also occur between actions. Its punctuation
-                # must not displace dictation saved from the end of the chain.
-                processed_text = re.sub(
-                    self.format_cmd_regex.pattern + r"[,.!?;:…]+$",
-                    r"\1",
-                    processed_text,
-                    flags=re.IGNORECASE,
+                terminal_mark = re.search(
+                    self.format_cmd_regex.pattern + r"([,.!?;:…]+)$", processed_text, re.I
                 )
 
             # Remember spoken punctuation before replacing it with symbols that
@@ -397,6 +395,16 @@ class CommandProcessor:
                 # Inserting text before a history action would change its target.
                 if history_action and not self._has_formatted_word(processed_text):
                     return "", actions
+
+            # A newline can make the first word of "no spaces!" the target of
+            # an earlier modifier. Strip the mark only for a real dangling command.
+            if terminal_mark:
+                end = len(processed_text) - len(terminal_mark.group(2))
+                if any(
+                    match.end() == end and not match.group(4)
+                    for match in self._format_word_regex.finditer(processed_text)
+                ):
+                    processed_text = processed_text[:end]
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)

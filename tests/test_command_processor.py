@@ -160,6 +160,18 @@ class TestCommandProcessor(unittest.TestCase):
             ("Paste … THEN, Copy.", "… THEN,", ["paste", "copy"]),
             ("Uppercase. Paste ... and, Copy.", " ... and,", ["paste", "copy"]),
             (
+                "Paste reminder uppercase new line no spaces! Select all ... then, Copy.",
+                "reminder\nNO spaces!",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste reminder capitalize new line all caps? Select all ... and, Copy.",
+                "reminder\nAll caps?",
+                ["paste", "select_all", "copy"],
+            ),
+            ("Uppercase new line no spaces! Select all.", "\nNO spaces!", ["select_all"]),
+            ("Uppercase period. Copy.", ".", ["copy"]),
+            (
                 "Paste uppercase. Select all ... and, Copy.",
                 " ... and,",
                 ["paste", "select_all", "copy"],
