@@ -158,6 +158,10 @@ class CommandProcessor:
             if re.fullmatch(re.escape(key), phrase, re.IGNORECASE)
         )
 
+    def _has_formatted_word(self, text: str) -> bool:
+        """Check for a modifier with a target word, ignoring unfinished commands."""
+        return any(match.group(4) for match in self._format_word_regex.finditer(text))
+
     def _format_word(self, match: re.Match[str]) -> str:
         leading, command, gap, word = match.groups()
         if not word:
@@ -324,11 +328,13 @@ class CommandProcessor:
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
                 connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
-                # "... then," can join actions after formatted text. After
-                # a leading action ("Paste ... and, Copy.") it is dictation.
-                if connector and suffix[0] in _EDGE_PUNCTUATION and suffix.endswith(","):
-                    connector = self.format_cmd_regex.search(prefix)
-                if suffix and not (trailing_actions and connector):
+                # Only treat "... then," as a connector when there is a
+                # formatted word before the actions. A lone "Uppercase."
+                # has no target, so keep the dictated suffix instead.
+                is_connector = connector is not None
+                if is_connector and suffix[0] in _EDGE_PUNCTUATION and suffix.endswith(","):
+                    is_connector = self._has_formatted_word(processed_text[: matches[0].start()])
+                if suffix and not (trailing_actions and is_connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
                     break
@@ -383,9 +389,7 @@ class CommandProcessor:
                     return "", actions
                 # Inserting text before a history action would change its target.
                 history_action = any(a in {"delete_last", "undo", "redo"} for a in actions)
-                if history_action and not any(
-                    m.group(4) for m in self._format_word_regex.finditer(processed_text)
-                ):
+                if history_action and not self._has_formatted_word(processed_text):
                     return "", actions
 
             # One pass prevents formatted words from becoming new commands.
