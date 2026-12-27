@@ -323,8 +323,11 @@ class CommandProcessor:
                 if not suffix.strip(separators):
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
-                # "... then" can link actions, but "...and?" is dictated text.
-                connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
+                # A comma can follow a bare connector ("then,"), but keep
+                # punctuation on both sides ("... and,") as dictation.
+                connector = re.fullmatch(
+                    r"(?:[,.!?;:…]+\s+)?(?:and|then)|(?:and|then),", suffix, re.I
+                )
                 if suffix and not (trailing_actions and connector):
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False

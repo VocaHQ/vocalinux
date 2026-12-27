@@ -146,6 +146,8 @@ class TestCommandProcessor(unittest.TestCase):
             ("Period uppercase. Copy.", ".", ["copy"]),
             ("New line uppercase. Copy.", "\n", ["copy"]),
             ("Paste ...and? Copy.", "...and?", ["paste", "copy"]),
+            ("Paste ... and, Copy.", "... and,", ["paste", "copy"]),
+            ("Paste … THEN, Copy.", "… THEN,", ["paste", "copy"]),
             ("meeting notes uppercase. Copy.", "meeting notes", ["copy"]),
             ("meeting notes uppercase. Delete that.", "", ["delete_last"]),
             ("meeting notes uppercase period delete that", "", ["delete_last"]),
