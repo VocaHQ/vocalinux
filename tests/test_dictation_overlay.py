@@ -569,6 +569,10 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
         overlay = _overlay_without_gtk(enabled=True)
         mock_window = MagicMock()
         mock_window.get_visible.return_value = False
+        mock_window.get_display().get_n_monitors.return_value = 1
+        mock_window.show_all.side_effect = lambda: setattr(
+            mock_window.get_visible, "return_value", True
+        )
         overlay._window = mock_window
         overlay._gtk_ready = True
         overlay._use_layer_shell = True  # skip positioning
@@ -587,7 +591,6 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
             mock_window.present.assert_not_called()
             mock_window.set_opacity.assert_called_with(1.0)
 
-            mock_window.get_visible.return_value = True
             mock_window.set_opacity.reset_mock()
             overlay.on_recognition_state(RecognitionState.IDLE)
             self.assertFalse(overlay.controller.visible)
@@ -616,10 +619,98 @@ class TestOverlayWithMockedGtkWindow(unittest.TestCase):
             overlay._window = None
             overlay.destroy()
 
+    def test_fallback_geometry_change_only_repositions_visible_overlay(self) -> None:
+        overlay, win = self._mock_window_overlay()
+        self.addCleanup(overlay.destroy)
+        with patch.object(overlay, "_layout_bottom_strip") as layout:
+            overlay._on_screen_geometry_changed()
+            layout.assert_not_called()
+            overlay.on_recognition_state(RecognitionState.LISTENING)
+            win.show_all.assert_called_once()
+            win.get_visible.return_value = True
+            layout.reset_mock()
+            overlay._on_screen_geometry_changed()
+            layout.assert_called_once_with()
+            win.show_all.assert_called_once()
+
+    def _mock_layer_overlay(self) -> tuple[DictationOverlay, MagicMock, list]:
+        overlay, win = self._mock_window_overlay()
+        self.addCleanup(overlay.destroy)
+        overlay._use_layer_shell = True
+        pending = []
+        overlay._GLib.idle_add.side_effect = pending.append
+        win.get_display().get_n_monitors.return_value = 1
+        win.show_all.side_effect = lambda: setattr(win.get_visible, "return_value", True)
+        win.hide.side_effect = lambda: setattr(win.get_visible, "return_value", False)
+        return overlay, win, pending
+
+    def test_layer_shell_checks_monitors_at_map_time(self) -> None:
+        overlay, win, pending = self._mock_layer_overlay()
+        display = win.get_display()
+        display.get_n_monitors.return_value = 0
+        overlay.on_recognition_state(RecognitionState.LISTENING)
+        win.show_all.assert_not_called()
+        self.assertIsNone(overlay._anim_id)
+
+        display.get_n_monitors.return_value = 1
+        overlay.on_recognition_state(RecognitionState.LISTENING)
+        win.show_all.assert_called_once()
+        overlay._on_delete_event(win, MagicMock())
+        self.assertEqual(len(pending), 1)
+        display.get_n_monitors.return_value = 0
+        self.assertFalse(pending.pop()())
+        win.show_all.assert_called_once()
+        self.assertIsNone(overlay._anim_id)
+        self.assertFalse(overlay._layer_recovery_attempted)
+
+        display.get_n_monitors.return_value = 1
+        overlay._on_screen_geometry_changed()
+        self.assertEqual(len(pending), 1)
+        self.assertFalse(pending.pop()())
+        self.assertEqual(win.show_all.call_count, 2)
+        self.assertIsNotNone(overlay._anim_id)
+        overlay._on_screen_geometry_changed()
+        self.assertFalse(pending)
+
+    def test_layer_shell_rejected_during_show_stays_hidden(self) -> None:
+        overlay, win, pending = self._mock_layer_overlay()
+        overlay.on_recognition_state(RecognitionState.LISTENING)
+        overlay._on_delete_event(win, MagicMock())
+        win.reset_mock()
+
+        def reject_surface() -> None:
+            win.get_visible.return_value = True
+            overlay._on_delete_event(win, MagicMock())
+
+        win.show_all.side_effect = reject_surface
+        self.assertFalse(pending.pop()())
+        self.assertFalse(pending)
+        win.set_opacity.assert_not_called()
+        self.assertIsNone(overlay._anim_id)
+
+    def test_layer_shell_rejected_after_recovery_blocks_tray_refresh(self) -> None:
+        overlay, win, pending = self._mock_layer_overlay()
+        overlay.on_recognition_state(RecognitionState.LISTENING)
+        overlay._on_delete_event(win, MagicMock())
+        self.assertFalse(pending.pop()())
+        overlay._on_delete_event(win, MagicMock())
+        self.assertFalse(pending)
+        win.reset_mock()
+
+        # TrayIndicator._update_overlay reads the setting before forwarding IDLE.
+        overlay.set_enabled(True)
+        overlay.on_recognition_state(RecognitionState.IDLE)
+        win.show_all.assert_not_called()
+        self.assertIsNone(overlay._anim_id)
+
     def test_processing_mode_shows_and_animates(self):
         overlay = _overlay_without_gtk(enabled=True)
         mock_window = MagicMock()
         mock_window.get_visible.return_value = False
+        mock_window.get_display().get_n_monitors.return_value = 1
+        mock_window.show_all.side_effect = lambda: setattr(
+            mock_window.get_visible, "return_value", True
+        )
         overlay._window = mock_window
         overlay._gtk_ready = True
         overlay._use_layer_shell = True
@@ -1325,6 +1416,7 @@ class TestInitGtkWindowWithMocks(unittest.TestCase):
         self._set_display_gtype(mocks, "GdkWaylandDisplay")
         win = mocks["window"]
         win.get_visible.return_value = False
+        win.get_display().get_n_monitors.return_value = 1
         win.show_all.side_effect = lambda: setattr(win.get_visible, "return_value", True)
         win.hide.side_effect = lambda: setattr(win.get_visible, "return_value", False)
         pending = []
@@ -1344,6 +1436,9 @@ class TestInitGtkWindowWithMocks(unittest.TestCase):
             self.assertIsNone(overlay._anim_id)
             self.assertFalse(overlay._close_request_pending)
             overlay._on_delete_event(win, MagicMock())
+            overlay.set_enabled(True)
+            win.show_all.assert_not_called()
+            self.assertIsNone(overlay._anim_id)
             self.assertEqual(len(pending), 1)
             self.assertFalse(pending.pop()())
             win.show_all.assert_called_once()

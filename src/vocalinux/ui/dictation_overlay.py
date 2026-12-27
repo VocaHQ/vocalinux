@@ -367,9 +367,7 @@ class DictationOverlay:
     def _recover_layer_surface(self) -> bool:
         self._layer_recovery_pending = False
         if self._gtk_ready and self._window is not None and self.controller.visible:
-            # A compositor without an output may immediately close the new surface.
-            self._layer_recovery_attempted = True
-            self._sync_window()
+            self._sync_window(allow_layer_recovery=True)
         return False
 
     def _run_close_request(self) -> bool:
@@ -467,7 +465,7 @@ class DictationOverlay:
                 pass
             self._window = None
 
-    def _sync_window(self) -> None:
+    def _sync_window(self, *, allow_layer_recovery: bool = False) -> None:
         """Show/hide and restyle the GTK window from controller state."""
         if not self._gtk_ready or self._window is None:
             return
@@ -518,7 +516,23 @@ class DictationOverlay:
             self._layout_bottom_strip()
 
         if not self._window.get_visible():
+            if self._use_layer_shell:
+                if self._layer_recovery_pending or (
+                    self._layer_recovery_attempted and not allow_layer_recovery
+                ):
+                    self._stop_animation()
+                    return
+                # Older gtk-layer-shell can block waiting for configure without an output.
+                display = self._window.get_display()
+                if display is None or display.get_n_monitors() == 0:
+                    self._stop_animation()
+                    return
+                if allow_layer_recovery:
+                    self._layer_recovery_attempted = True
             self._map_passive()
+            # The compositor can synchronously close the layer surface during show_all().
+            if self._use_layer_shell and (self._window is None or not self._window.get_visible()):
+                return
 
         try:
             self._window.set_opacity(1.0)
