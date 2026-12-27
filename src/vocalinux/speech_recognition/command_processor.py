@@ -318,6 +318,8 @@ class CommandProcessor:
                     actions.append(action)
                 previous_end = match.end()
             trailing_actions = False
+            fallback_text = ""
+            history_action = any(a in {"delete_last", "undo", "redo"} for a in actions)
             # Strip trailing actions from right to left so an earlier command
             # can never be restored as part of the dictated text.
             for match in reversed(matches):
@@ -328,13 +330,17 @@ class CommandProcessor:
                     suffix = ""
                 prefix = processed_text[: match.start()].rstrip()
                 connector = re.fullmatch(r"(?:[,.!?;:…]+\s+)?(?:and|then),?", suffix, re.I)
-                # Only treat "... then," as a connector when there is a
-                # formatted word before the actions. A lone "Uppercase."
-                # has no target, so keep the dictated suffix instead.
-                is_connector = connector is not None
-                if is_connector and suffix[0] in _EDGE_PUNCTUATION and suffix.endswith(","):
-                    is_connector = self._has_formatted_word(processed_text[: matches[0].start()])
-                if suffix and not (trailing_actions and is_connector):
+                # A punctuated connector may be dictation ("Paste ... and, Copy.").
+                # Keep the rightmost candidate until we know whether the preceding
+                # commands produce text, including spoken punctuation or a newline.
+                if trailing_actions and connector:
+                    if (
+                        not history_action
+                        and suffix[0] in _EDGE_PUNCTUATION
+                        and suffix.endswith(",")
+                    ):
+                        fallback_text = fallback_text or (" " if prefix else "") + suffix
+                elif suffix:
                     processed_text = (" " if prefix else "") + suffix
                     trailing_actions = False
                     break
@@ -386,18 +392,17 @@ class CommandProcessor:
 
             if trailing_actions:
                 if not self.format_cmd_regex.search(processed_text):
-                    return "", actions
+                    return fallback_text, actions
                 # Inserting text before a history action would change its target.
-                history_action = any(a in {"delete_last", "undo", "redo"} for a in actions)
                 if history_action and not self._has_formatted_word(processed_text):
                     return "", actions
 
             # One pass prevents formatted words from becoming new commands.
             processed_text = self._format_word_regex.sub(self._format_word, processed_text)
             if trailing_actions and not spoken_text and not processed_text.strip(separators):
-                return "", actions
+                return fallback_text, actions
 
-        return processed_text, actions
+            return processed_text or fallback_text, actions
 
 
 def capitalize_sentences(text: str) -> str:
