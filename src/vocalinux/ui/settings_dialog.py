@@ -677,6 +677,9 @@ FOLLOW_LAYOUT_POLL_SECONDS = 2
 #: Default for ``_update_language_warning``: resolve the active layout itself.
 _RESOLVE_LAYOUT: Any = object()
 
+LANGUAGE_PICKER_HINT = "Search or pick from the list"
+SPECIALIZATION_HINT = "Variant for language, speed, or memory use"
+FOLLOW_LANGUAGE_HINT = "Turn off Follow keyboard layout to choose a language"
 LANGUAGE_TOOLTIP = (
     "Choose the language you dictate in. Search the list. Picking a language "
     "other than English switches off an English-only model."
@@ -4763,7 +4766,7 @@ class SettingsDialog(AboutSectionMixin):
         )
         self.simple_language_row = PreferenceRow(
             title="Main language",
-            subtitle="Search or pick from the list",
+            subtitle=LANGUAGE_PICKER_HINT,
             widget=self.simple_language_combo,
             keywords=("language", "speak"),
         )
@@ -4881,7 +4884,7 @@ class SettingsDialog(AboutSectionMixin):
         _combo_chrome(self.model_variant_combo, MODEL_SPECIALIZATION_TOOLTIP)
         self.model_variant_row = PreferenceRow(
             title="Specialization",
-            subtitle="Variant for language, speed, or memory use",
+            subtitle=SPECIALIZATION_HINT,
             widget=self.model_variant_combo,
         )
         self.model_variant_row.set_tooltip_text(MODEL_SPECIALIZATION_TOOLTIP)
@@ -4899,7 +4902,7 @@ class SettingsDialog(AboutSectionMixin):
         )
         self.language_row = PreferenceRow(
             title="Language",
-            subtitle="Search or pick from the list",
+            subtitle=LANGUAGE_PICKER_HINT,
             widget=self.language_combo,
         )
         self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
@@ -7870,8 +7873,6 @@ class SettingsDialog(AboutSectionMixin):
         """Refresh model picker hover guidance for the current selection."""
         self.model_combo.set_tooltip_text(MODEL_SIZE_TOOLTIP)
         self.model_row.set_tooltip_text(MODEL_SIZE_TOOLTIP)
-        self.language_combo.set_tooltip_text(LANGUAGE_TOOLTIP)
-        self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
 
         if self._get_selected_engine() == "whisper_cpp":
             specialization_tooltip = _model_specialization_tooltip(
@@ -8625,6 +8626,13 @@ class SettingsDialog(AboutSectionMixin):
         # the layout resolves to right now -- so it reads as a live readout
         # rather than going blank, and turning the mode off pins what is shown.
         self.language_row.set_sensitive(not active)
+        self.language_row.set_subtitle(FOLLOW_LANGUAGE_HINT if active else LANGUAGE_PICKER_HINT)
+        tooltip = FOLLOW_LANGUAGE_HINT if active else LANGUAGE_TOOLTIP
+        self.language_combo.set_tooltip_text(tooltip)
+        self.language_row.set_tooltip_text(tooltip)
+        self.model_variant_row.set_subtitle(
+            "Follow keyboard layout needs a multilingual model" if active else SPECIALIZATION_HINT
+        )
         self._update_follow_layout_poll(active)
 
     def _update_follow_layout_poll(self, active: bool) -> None:
@@ -8793,6 +8801,9 @@ class SettingsDialog(AboutSectionMixin):
                 if not self.simple_language_combo.set_active_id(language):
                     self.simple_language_combo.clear_active("Detected each time")
                 self.simple_language_row.set_sensitive(False)
+                self.simple_language_row.set_subtitle(
+                    "Turn off Follow keyboard layout in Advanced to choose a language"
+                )
                 self.simple_language_row.set_tooltip_text(
                     "Follows your keyboard layout. Turn off Follow keyboard layout "
                     "in Advanced to pick a language."
@@ -8809,6 +8820,7 @@ class SettingsDialog(AboutSectionMixin):
             return
 
         self.simple_language_row.set_sensitive(True)
+        self.simple_language_row.set_subtitle(LANGUAGE_PICKER_HINT)
         self.simple_language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
         is_auto = language == "auto"
 

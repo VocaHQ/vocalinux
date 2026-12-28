@@ -93,6 +93,15 @@ def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any
     assert dialog._follow_layout_active is True
     dialog.follow_layout_row.set_sensitive.assert_called_once_with(True)
     dialog.language_row.set_sensitive.assert_called_once_with(False)
+    dialog.language_row.set_subtitle.assert_called_once_with(
+        "Turn off Follow keyboard layout to choose a language"
+    )
+    dialog.language_combo.set_tooltip_text.assert_called_once_with(
+        "Turn off Follow keyboard layout to choose a language"
+    )
+    dialog.model_variant_row.set_subtitle.assert_called_once_with(
+        "Follow keyboard layout needs a multilingual model"
+    )
 
 
 def test_leaving_the_mode_off_leaves_the_picker_usable(dialog_class: type[Any]) -> None:
@@ -102,6 +111,10 @@ def test_leaving_the_mode_off_leaves_the_picker_usable(dialog_class: type[Any]) 
 
     assert dialog._follow_layout_active is False
     dialog.language_row.set_sensitive.assert_called_once_with(True)
+    dialog.language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
+    dialog.model_variant_row.set_subtitle.assert_called_once_with(
+        "Variant for language, speed, or memory use"
+    )
 
 
 def test_an_engine_that_cannot_follow_turns_the_mode_off(dialog_class: type[Any]) -> None:
