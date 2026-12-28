@@ -677,9 +677,12 @@ FOLLOW_LAYOUT_POLL_SECONDS = 2
 #: Default for ``_update_language_warning``: resolve the active layout itself.
 _RESOLVE_LAYOUT: Any = object()
 
+# Keep both subtitles searchable while a layout toggle changes the visible one.
 LANGUAGE_PICKER_HINT = "Search or pick from the list"
 SPECIALIZATION_HINT = "Variant for language, speed, or memory use"
 FOLLOW_LANGUAGE_HINT = "Turn off Follow keyboard layout to choose a language"
+SIMPLE_FOLLOW_HINT = "Turn off Follow keyboard layout in Advanced to choose a language"
+FOLLOW_MODEL_HINT = "Follow keyboard layout needs a multilingual model"
 LANGUAGE_TOOLTIP = (
     "Choose the language you dictate in. Search the list. Picking a language "
     "other than English switches off an English-only model."
@@ -4768,7 +4771,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Main language",
             subtitle=LANGUAGE_PICKER_HINT,
             widget=self.simple_language_combo,
-            keywords=("language", "speak"),
+            keywords=("language", "speak", LANGUAGE_PICKER_HINT, SIMPLE_FOLLOW_HINT),
         )
         self.simple_group.add_row(self.simple_language_row)
 
@@ -4886,6 +4889,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Specialization",
             subtitle=SPECIALIZATION_HINT,
             widget=self.model_variant_combo,
+            keywords=(SPECIALIZATION_HINT, FOLLOW_MODEL_HINT),
         )
         self.model_variant_row.set_tooltip_text(MODEL_SPECIALIZATION_TOOLTIP)
         group.add_row(self.model_variant_row)
@@ -4904,6 +4908,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Language",
             subtitle=LANGUAGE_PICKER_HINT,
             widget=self.language_combo,
+            keywords=(LANGUAGE_PICKER_HINT, FOLLOW_LANGUAGE_HINT),
         )
         self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
         group.add_row(self.language_row)
@@ -8630,9 +8635,7 @@ class SettingsDialog(AboutSectionMixin):
         tooltip = FOLLOW_LANGUAGE_HINT if active else LANGUAGE_TOOLTIP
         self.language_combo.set_tooltip_text(tooltip)
         self.language_row.set_tooltip_text(tooltip)
-        self.model_variant_row.set_subtitle(
-            "Follow keyboard layout needs a multilingual model" if active else SPECIALIZATION_HINT
-        )
+        self.model_variant_row.set_subtitle(FOLLOW_MODEL_HINT if active else SPECIALIZATION_HINT)
         self._update_follow_layout_poll(active)
 
     def _update_follow_layout_poll(self, active: bool) -> None:
@@ -8801,9 +8804,7 @@ class SettingsDialog(AboutSectionMixin):
                 if not self.simple_language_combo.set_active_id(language):
                     self.simple_language_combo.clear_active("Detected each time")
                 self.simple_language_row.set_sensitive(False)
-                self.simple_language_row.set_subtitle(
-                    "Turn off Follow keyboard layout in Advanced to choose a language"
-                )
+                self.simple_language_row.set_subtitle(SIMPLE_FOLLOW_HINT)
                 self.simple_language_row.set_tooltip_text(
                     "Follows your keyboard layout. Turn off Follow keyboard layout "
                     "in Advanced to pick a language."

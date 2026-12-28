@@ -84,6 +84,50 @@ def _controls_stub(switch_on: bool, supported: bool, english_only: bool = False)
     return dialog
 
 
+@pytest.mark.parametrize(
+    "name, query",
+    [
+        ("language_row", "follow keyboard layout"),
+        ("model_variant_row", "memory use"),
+        ("simple_language_row", "follow keyboard layout"),
+    ],
+)
+def test_layout_hints_keep_search_matches(
+    settings_dialog: Any, dialog_class: type[Any], name: str, query: str
+) -> None:
+    """The active search stays valid when only the displayed hint changes."""
+    dialog = _controls_stub(switch_on=False, supported=True)
+    dialog._get_recommended_whispercpp_model_for_language.return_value = ("small", "reason")
+    dialog._get_selected_whispercpp_model.return_value = "small"
+    dialog.config_manager.get.return_value = ""
+    row_type = settings_dialog.PreferenceRow
+
+    def make_row(title: str, subtitle: str = "", keywords: tuple = (), **kwargs: Any) -> Any:
+        row = MagicMock(title=title, subtitle=subtitle, keywords=keywords)
+        row.set_subtitle.side_effect = lambda text: row_type.set_subtitle(row, text)
+        return row
+
+    with (
+        patch.object(settings_dialog, "PreferenceRow", side_effect=make_row),
+        patch.object(settings_dialog, "PreferencesGroup"),
+        patch.object(settings_dialog, "SearchablePicker"),
+        patch.object(settings_dialog, "_style_combo"),
+        patch.object(settings_dialog.Gtk, "Box"),
+        patch.object(settings_dialog, "_combo_chrome"),
+        patch.object(settings_dialog, "_attach_language_combo_search"),
+        patch.object(settings_dialog, "_connect_picker_entry"),
+    ):
+        dialog_class._build_simple_model_section(dialog)
+        dialog_class._build_engine_section(dialog)
+
+    dialog.language_combo.get_active_id.return_value = "de"
+    for active in (False, True, False):
+        dialog.follow_layout_switch.get_active.return_value = active
+        dialog_class._sync_follow_layout_controls(dialog)
+        dialog_class._sync_simple_from_advanced(dialog)
+        assert row_type.matches_query(getattr(dialog, name), query)
+
+
 def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any]) -> None:
     """The picker still shows a language, but the mode owns it."""
     dialog = _controls_stub(switch_on=True, supported=True)
