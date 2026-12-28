@@ -679,6 +679,7 @@ _RESOLVE_LAYOUT: Any = object()
 
 # Keep language and model terms searchable when layout following hides the manual hints.
 LANGUAGE_PICKER_HINT = "Search or pick from the list"
+FOLLOW_LAYOUT_KEYWORDS = ("keyboard", "layout", "follow", "bilingual", "language", "switch")
 SPECIALIZATION_HINT = "Variant for language, speed, or memory use"
 FOLLOW_LANGUAGE_HINT = "Turn off Follow keyboard layout to choose a language"
 SIMPLE_FOLLOW_HINT = "Turn off Follow keyboard layout in Advanced to choose a language"
@@ -4926,15 +4927,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Follow keyboard layout",
             subtitle="Dictate in the language of whichever layout you are typing in",
             widget=self.follow_layout_switch,
-            keywords=(
-                "keyboard",
-                "layout",
-                "follow",
-                "bilingual",
-                "language",
-                "switch",
-                LANGUAGE_PICKER_HINT,
-            ),
+            keywords=FOLLOW_LAYOUT_KEYWORDS,
         )
         self.follow_layout_row.set_tooltip_text(FOLLOW_LAYOUT_TOOLTIP)
         group.add_row(self.follow_layout_row)
@@ -8639,6 +8632,10 @@ class SettingsDialog(AboutSectionMixin):
         active = bool(self.follow_layout_switch.get_active()) and supported
         changed = active != _is_following_layout(self)
         self._follow_layout_active = active
+        # A picker search only needs the switch when it can unlock the picker.
+        self.follow_layout_row.keywords = (
+            (*FOLLOW_LAYOUT_KEYWORDS, LANGUAGE_PICKER_HINT) if active else FOLLOW_LAYOUT_KEYWORDS
+        )
         # The picker still shows a language while the mode drives it -- the one
         # the layout resolves to right now -- so it reads as a live readout
         # rather than going blank, and turning the mode off pins what is shown.

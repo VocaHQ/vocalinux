@@ -92,7 +92,6 @@ def _controls_stub(switch_on: bool, supported: bool, english_only: bool = False)
         ("model_variant_row", "multilingual model"),
         ("language_row", "pick from the list"),
         ("simple_language_row", "pick from the list"),
-        ("follow_layout_row", "pick from the list"),
         ("simple_language_row", "follow keyboard layout"),
     ],
 )
@@ -132,6 +131,10 @@ def test_layout_hints_keep_search_matches(
         dialog_class._sync_simple_from_advanced(dialog)
         assert row_type.matches_query(getattr(dialog, name), query)
         assert row_type.matches_query(dialog.simple_language_row, "advanced") is active
+        assert row_type.matches_query(dialog.follow_layout_row, "pick from the list") is active
+    dialog._follow_layout_supported.return_value = False
+    dialog_class._sync_follow_layout_controls(dialog)
+    assert not row_type.matches_query(dialog.follow_layout_row, "pick from the list")
     assert dialog._on_search_changed.call_count == 2
 
 
