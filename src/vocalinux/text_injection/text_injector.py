@@ -1758,7 +1758,8 @@ class TextInjector:
         if self._abort_injections.is_set():
             return False
 
-        logger.info(f"Starting text injection: '{text}' (length: {len(text)})")
+        logger.info("Starting text injection (length: %d)", len(text))
+        logger.debug("Text to inject: %r", text)
         logger.debug(f"Environment: {self.environment}")
 
         # Get information about the current window/application
@@ -2218,9 +2219,7 @@ class TextInjector:
                                 )
                                 typed += 1  # the '\n' the Return produced
 
-                    logger.info(
-                        f"Text injected using xdotool: '{text[:20]}...' ({len(text)} chars)"
-                    )
+                    logger.info("Text injected using xdotool (%d chars)", len(text))
                     break  # Successfully injected
                 except subprocess.CalledProcessError as chunk_error:
                     if retry < max_retries:
@@ -2884,7 +2883,7 @@ class TextInjector:
                 timeout=3,
                 env=host_env(env),
             )
-            logger.info(f"Text injected via clipboard paste: '{text[:20]}...' ({len(text)} chars)")
+            logger.info("Text injected via clipboard paste (%d chars)", len(text))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning(f"Paste simulation failed: {e}")
             # timeout=3 SIGKILLs the ydotool client. ydotoold keeps any keys it
@@ -3483,9 +3482,7 @@ class TextInjector:
                     e.returncode, e.cmd, output=e.output, stderr=e.stderr
                 ) from e
 
-        logger.info(
-            f"Text injected using {self.wayland_tool}: '{text[:20]}...' ({len(text)} chars)"
-        )
+        logger.info("Text injected using %s (%d chars)", self.wayland_tool, len(text))
 
     def _inject_keyboard_shortcut(self, shortcut: str) -> bool:
         """

@@ -1379,7 +1379,8 @@ class SpeechRecognitionManager:
             text = result.get("text", "").strip()
 
             if text:
-                logger.info(f"Whisper transcribed: '{text}'")
+                logger.info("Whisper transcribed %d chars", len(text))
+                logger.debug("Whisper transcript: %r", text)
             else:
                 logger.debug("Whisper returned empty transcription")
 
@@ -2262,7 +2263,8 @@ class SpeechRecognitionManager:
             rtf = transcribe_duration / duration if duration > 0 else 0
 
             if text:
-                logger.info(f"whisper.cpp transcribed: '{text}'")
+                logger.info("whisper.cpp transcribed %d chars", len(text))
+                logger.debug("whisper.cpp transcript: %r", text)
                 logger.info(
                     f"whisper.cpp transcription completed in {transcribe_duration:.3f}s for {duration:.2f}s audio (RTF: {rtf:.2f}x) - {num_segments} segments"
                 )
@@ -2638,7 +2640,8 @@ class SpeechRecognitionManager:
             text = _filter_non_speech(text) if text else ""
 
             if text:
-                logger.info(f"Remote API transcription result: '{text}'")
+                logger.info("Remote API transcribed %d chars", len(text))
+                logger.debug("Remote API transcript: %r", text)
                 logger.info(
                     f"Remote API transcription took {transcribe_duration:.3f}s "
                     f"({duration:.2f}s audio, RTF: {rtf:.2f}x)"
