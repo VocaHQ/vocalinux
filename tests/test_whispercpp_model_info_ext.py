@@ -112,26 +112,102 @@ class TestGgmlGpuDeviceMemory(unittest.TestCase):
     def test_zero_total_is_unknown(self) -> None:
         self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (0, 0)}))
 
+    def test_vulkan_heap_over_budget_reports_nothing_free(self) -> None:
+        # budget - usage wraps around in unsigned arithmetic.
+        wrapped = 2**64 - 100 * 1024 * 1024
+        self.assertEqual(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (wrapped, 4096)}), (0, 4096))
+
+    def test_vulkan_without_memory_budget_is_unknown(self) -> None:
+        # Without VK_EXT_memory_budget ggml reports the heap size for both.
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (4096, 4096)}))
+
+    def test_cuda_reads_nvml_and_never_queries_ggml(self) -> None:
+        registry = [("CUDA0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1)]
+        library = _fake_ggml_library(registry)
+        with patch.object(
+            _whispercpp_model_info, "_nvml_free_memory", return_value=(700, 12000)
+        ) as nvml:
+            memory = _run_ggml_memory_probe(registry, 0, library=library)
+        self.assertEqual(memory, (700, 12000))
+        nvml.assert_called_once_with("NVIDIA RTX 4000 Ada Generation Laptop GPU")
+        library.ggml_backend_dev_memory.assert_not_called()
+
+    def test_cuda_without_nvml_is_unknown(self) -> None:
+        registry = [("CUDA0", "NVIDIA GPU", 1)]
+        with patch.object(_whispercpp_model_info.ctypes, "CDLL", side_effect=OSError):
+            self.assertIsNone(_whispercpp_model_info._nvml_free_memory("NVIDIA GPU"))
+        with patch.object(_whispercpp_model_info, "_nvml_free_memory", return_value=None):
+            self.assertIsNone(_run_ggml_memory_probe(registry, 0))
+
     def test_binding_without_memory_api_is_unknown(self) -> None:
         library = _fake_ggml_library(self.REGISTRY)
         del library.ggml_backend_dev_memory
         self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, library=library))
 
 
+def _write_ggml_model(
+    directory: str, name: str, file_mib: float, text_layer: int, text_state: int
+) -> str:
+    """Write a sparse file with a whisper ggml header and the given size."""
+    import os
+    import struct
+
+    path = os.path.join(directory, name)
+    hparams = [51865, 1500, text_state, 8, text_layer, 448, text_state, 8, text_layer, 80, 1]
+    with open(path, "wb") as model_file:
+        model_file.write(struct.pack("<I11i", 0x67676D6C, *hparams))
+        model_file.truncate(int(file_mib * 1024 * 1024))
+    return path
+
+
 class TestWhispercppGpuMemoryEstimate(unittest.TestCase):
     """The estimate must cover the weights plus whisper.cpp's state buffers."""
 
-    def test_estimate_covers_measured_usage(self) -> None:
-        # (file MiB, GPU MiB used by load + one transcription), Vulkan backend.
-        measured = [(74, 259), (141, 335), (465, 846), (1463, 2178), (1549, 1846)]
-        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes
-        mib = 1024 * 1024
-        for file_mib, used_mib in measured:
-            self.assertGreaterEqual(estimate(file_mib * mib), used_mib * mib)
+    MIB = 1024 * 1024
+    # name, file MiB, n_text_layer, n_text_state, GPU MiB used by load + one
+    # transcription (Vulkan backend).
+    MEASURED = [
+        ("tiny", 74, 4, 384, 259),
+        ("base", 141, 6, 512, 335),
+        ("small.en", 465, 12, 768, 846),
+        ("medium", 1463, 24, 1024, 2178),
+        ("large-v3-turbo", 1549, 4, 1280, 1846),
+    ]
 
-    def test_estimate_grows_with_the_model(self) -> None:
-        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes
-        self.assertLess(estimate(75 * 1024 * 1024), estimate(1500 * 1024 * 1024))
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _estimate_mib(self, name: str, file_mib: float, layers: int, state: int) -> float:
+        path = _write_ggml_model(self._tmp.name, name, file_mib, layers, state)
+        return _whispercpp_model_info.estimate_whispercpp_gpu_bytes(path) / self.MIB
+
+    def test_estimate_covers_measured_usage(self) -> None:
+        for name, file_mib, layers, state, used_mib in self.MEASURED:
+            self.assertGreaterEqual(self._estimate_mib(name, file_mib, layers, state), used_mib)
+
+    def test_quantized_model_needs_the_same_extra_memory_as_its_original(self) -> None:
+        # Quantization shrinks the weights, not the KV caches and buffers.
+        full = self._estimate_mib("medium", 1463, 24, 1024)
+        quantized = self._estimate_mib("medium-q5_0", 514, 24, 1024)
+        self.assertAlmostEqual(full - quantized, 1463 - 514, delta=1)
+        # Full medium used 715 MiB beyond its weights.
+        self.assertGreaterEqual(quantized - 514, 715)
+
+    def test_short_decoder_model_is_not_overestimated(self) -> None:
+        # large-v3-turbo used 1846 MiB; stay within its weights + 512 MiB.
+        self.assertLess(self._estimate_mib("turbo", 1549, 4, 1280), 1549 + 512)
+
+    def test_file_without_ggml_header_scales_with_size(self) -> None:
+        import os
+
+        path = os.path.join(self._tmp.name, "not-ggml.bin")
+        with open(path, "wb") as model_file:
+            model_file.truncate(100 * self.MIB)
+        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes(path) / self.MIB
+        self.assertGreater(estimate, 142)
 
 
 class TestComputeBackendClass(unittest.TestCase):

@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import struct
 import subprocess
 from functools import cache, lru_cache
 from importlib.metadata import PackageNotFoundError, version
@@ -422,67 +423,161 @@ def detect_ggml_gpu_devices() -> Optional[list[dict[str, Any]]]:
         return None
 
 
-# GPU memory whisper.cpp uses beyond the weights: KV caches plus the
-# conv/encode/cross/decode compute buffers from whisper_init_state, and
-# buffers the backend allocates during the first transcription. Measured
-# with the Vulkan backend (free memory before load vs after one 25 s
-# transcription):
+# GPU memory whisper.cpp uses besides the weights is the KV caches and the
+# compute buffers from whisper_init_state plus buffers the backend adds on the
+# first transcription. It follows the architecture, not the file size, so a
+# quantized model needs the same extra memory as its full-precision original.
+# Measured with the Vulkan backend (free memory before load vs after one 25 s
+# transcription), "extra" = used - file:
 #
-#   model            file MiB   used MiB
-#   tiny                   74        259
-#   base                  141        335
-#   small.en              465        846
-#   medium               1463       2178
-#   large-v3-turbo       1549       1846
+#   model            file MiB   used MiB   extra MiB   n_text_layer*n_text_state
+#   tiny                   74        259         185        4 * 384  =  1536
+#   base                  141        335         194        6 * 512  =  3072
+#   small.en              465        846         381       12 * 768  =  9216
+#   medium               1463       2178         715       24 * 1024 = 24576
+#   large-v3-turbo       1549       1846         296        4 * 1280 =  5120
 #
-# 1.42 x file + 192 MiB covers every row; turbo's small decoder makes it the
-# most overestimated (by about 550 MiB), which errs on the side of the CPU.
-_WHISPERCPP_GPU_WEIGHT_FACTOR = 1.42
-_WHISPERCPP_GPU_FIXED_OVERHEAD = 192 * 1024 * 1024
+# The extra is dominated by the decoder KV caches, which scale with
+# n_text_layer * n_text_state; 0.023 MiB per unit plus 200 MiB covers every row.
+_WHISPERCPP_GPU_BYTES_PER_TEXT_UNIT = int(0.023 * 1024 * 1024)
+_WHISPERCPP_GPU_FIXED_OVERHEAD = 200 * 1024 * 1024
+# Used when the file has no readable ggml header: scaled from the file size.
+_WHISPERCPP_GPU_FALLBACK_WEIGHT_FACTOR = 1.42
 # Left free after the load for the driver and for other programs.
 _WHISPERCPP_GPU_HEADROOM = 128 * 1024 * 1024
+_GGML_FILE_MAGIC = 0x67676D6C
 
 
-def estimate_whispercpp_gpu_bytes(model_file_bytes: int) -> int:
+def _whispercpp_text_decoder_units(model_path: str) -> Optional[int]:
+    """Return n_text_layer * n_text_state from a ggml whisper model header."""
+    try:
+        with open(model_path, "rb") as model_file:
+            header = model_file.read(4 + 11 * 4)
+    except OSError:
+        return None
+    if len(header) < 48:
+        return None
+    magic, *hparams = struct.unpack("<I11i", header)
+    if magic != _GGML_FILE_MAGIC:
+        return None
+    # n_vocab, n_audio_ctx, n_audio_state, n_audio_head, n_audio_layer,
+    # n_text_ctx, n_text_state, n_text_head, n_text_layer, n_mels, ftype
+    n_text_state, n_text_layer = int(hparams[6]), int(hparams[8])
+    if not (0 < n_text_state <= 16384 and 0 < n_text_layer <= 256):
+        return None
+    return n_text_layer * n_text_state
+
+
+def estimate_whispercpp_gpu_bytes(model_path: str) -> int:
     """Estimate the GPU memory needed to load and run a ggml model file."""
-    return (
-        int(model_file_bytes * _WHISPERCPP_GPU_WEIGHT_FACTOR)
-        + _WHISPERCPP_GPU_FIXED_OVERHEAD
-        + _WHISPERCPP_GPU_HEADROOM
-    )
+    file_bytes = os.path.getsize(model_path)
+    units = _whispercpp_text_decoder_units(model_path)
+    if units is None:
+        needed = int(file_bytes * _WHISPERCPP_GPU_FALLBACK_WEIGHT_FACTOR)
+    else:
+        needed = file_bytes + units * _WHISPERCPP_GPU_BYTES_PER_TEXT_UNIT
+    return needed + _WHISPERCPP_GPU_FIXED_OVERHEAD + _WHISPERCPP_GPU_HEADROOM
+
+
+def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
+    """Free/total memory of the one NVIDIA GPU named ``device_name``, via NVML.
+
+    ggml's CUDA memory query calls cudaMemGetInfo under CUDA_CHECK, which
+    aborts the process when there is not even room for a CUDA context, i.e.
+    exactly when this check matters. NVML reads the driver's numbers without
+    creating a context. Returns None unless exactly one NVML device matches,
+    because CUDA and NVML can enumerate devices in different orders.
+    """
+    try:
+        nvml = ctypes.CDLL("libnvidia-ml.so.1")
+    except OSError:
+        return None
+
+    class _NvmlMemory(ctypes.Structure):
+        _fields_ = [
+            ("total", ctypes.c_ulonglong),
+            ("free", ctypes.c_ulonglong),
+            ("used", ctypes.c_ulonglong),
+        ]
+
+    try:
+        if nvml.nvmlInit_v2() != 0:
+            return None
+    except AttributeError:
+        return None
+    try:
+        count = ctypes.c_uint(0)
+        if nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
+            return None
+        matches = []
+        for index in range(count.value):
+            handle = ctypes.c_void_p()
+            if nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) != 0:
+                continue
+            name = ctypes.create_string_buffer(96)
+            if nvml.nvmlDeviceGetName(handle, name, ctypes.c_uint(96)) != 0:
+                continue
+            if name.value.decode("utf-8", errors="replace") != device_name:
+                continue
+            memory = _NvmlMemory()
+            if nvml.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) == 0:
+                matches.append((int(memory.free), int(memory.total)))
+        return matches[0] if len(matches) == 1 else None
+    except AttributeError:
+        return None
+    finally:
+        try:
+            nvml.nvmlShutdown()
+        except AttributeError:
+            pass
 
 
 def ggml_gpu_device_memory(device_index: int) -> Optional[tuple[int, int]]:
     """Return ``(free_bytes, total_bytes)`` for a ggml GPU device, if known.
 
     ``device_index`` counts GPU devices the way :func:`detect_ggml_gpu_devices`
-    does. Only the requested device is queried: on CUDA the query creates a
-    context, which wakes a runtime-suspended discrete GPU. Returns None when
-    the binding or the device cannot report its memory.
+    does. CUDA devices are read through NVML (see :func:`_nvml_free_memory`);
+    other backends through ``ggml_backend_dev_memory`` on the requested
+    device only. Returns None when the memory cannot be read reliably.
     """
     library = _ggml_device_library()
     if library is None:
         return None
     try:
+        handles = _ggml_gpu_device_handles(library)
+        if not 0 <= device_index < len(handles):
+            return None
+        device = handles[device_index][1]
+        backend_name = (library.ggml_backend_dev_name(device) or b"").decode(
+            "utf-8", errors="replace"
+        )
+        if backend_name.upper().startswith("CUDA"):
+            description = library.ggml_backend_dev_description(device) or b""
+            return _nvml_free_memory(description.decode("utf-8", errors="replace"))
+
         library.ggml_backend_dev_memory.argtypes = [
             ctypes.c_void_p,
             ctypes.POINTER(ctypes.c_size_t),
             ctypes.POINTER(ctypes.c_size_t),
         ]
         library.ggml_backend_dev_memory.restype = None
-        handles = _ggml_gpu_device_handles(library)
-        if not 0 <= device_index < len(handles):
-            return None
         free_bytes = ctypes.c_size_t(0)
         total_bytes = ctypes.c_size_t(0)
-        library.ggml_backend_dev_memory(
-            handles[device_index][1], ctypes.byref(free_bytes), ctypes.byref(total_bytes)
-        )
+        library.ggml_backend_dev_memory(device, ctypes.byref(free_bytes), ctypes.byref(total_bytes))
     except (OSError, AttributeError):
         return None
-    if total_bytes.value == 0:
+    free, total = free_bytes.value, total_bytes.value
+    if total == 0:
         return None
-    return free_bytes.value, total_bytes.value
+    if free > total:
+        # ggml-vulkan computes heapBudget - heapUsage unsigned; a heap over
+        # budget wraps to a huge value. Nothing is free in that case.
+        return 0, total
+    if free == total:
+        # Without VK_EXT_memory_budget ggml-vulkan reports the heap size as
+        # both values, which says nothing about what other programs use.
+        return None
+    return free, total
 
 
 def _prefer_discrete_vulkan_device() -> Optional[int]:

@@ -2303,6 +2303,30 @@ class TestWhispercppGgmlDeviceSelection(unittest.TestCase):
         second.assert_not_called()
         self.assertEqual(calls[-1][1]["context_params"], {"use_gpu": False})
 
+    def test_gpu_memory_notice_waits_for_a_successful_cpu_load(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        import vocalinux.utils.whispercpp_model_info as whispercpp_info
+
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+        full = (300 * self._MIB, 8192 * self._MIB)
+
+        with (
+            patch.object(whispercpp_info, "ggml_gpu_device_memory", return_value=full),
+            patch("vocalinux.speech_recognition.recognition_manager._show_notification") as notify,
+            patch.object(
+                manager, "_load_model_with_compatible_params", side_effect=OSError("bad model")
+            ),
+        ):
+            with self.assertRaises(OSError):
+                self._load_with_ggml_devices(manager, [self._NVIDIA_GGML_DEVICE], [])
+        notify.assert_not_called()
+        self.assertFalse(manager._gpu_memory_fallback_notified)
+
+        _calls, _logs, later = self._load_with_gpu_memory(manager, full)
+        later.assert_called_once()
+
     def test_reload_releases_the_previous_model_before_measuring(
         self: "TestWhispercppGgmlDeviceSelection",
     ) -> None:

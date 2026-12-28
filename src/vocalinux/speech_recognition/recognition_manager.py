@@ -637,6 +637,7 @@ class SpeechRecognitionManager:
         self.whispercpp_n_threads = cast(Optional[int], kwargs.get("whispercpp_n_threads", None))
         self._whispercpp_effective_threads: Optional[int] = None
         self._gpu_memory_fallback_notified = False
+        self._gpu_memory_fallback_pending = False
         self.whispercpp_gpu_device = kwargs.get("whispercpp_gpu_device", None)
 
         # Remote API settings
@@ -1988,7 +1989,9 @@ class SpeechRecognitionManager:
         ):
             # Release the previous model first so its GPU memory counts as free.
             self.model = None
+            self._gpu_memory_fallback_pending = False
             if not self._gpu_has_room_for_model(model_path, selected_gpu_device, runtime_info):
+                self._gpu_memory_fallback_pending = True
                 use_gpu = False
                 selected_gpu_device = None
                 runtime_backend = ComputeBackend.CPU
@@ -2064,6 +2067,9 @@ class SpeechRecognitionManager:
 
         self._model_initialized = True
         logger.info("whisper.cpp engine initialized successfully.")
+        if self._gpu_memory_fallback_pending:
+            self._gpu_memory_fallback_pending = False
+            self._notify_gpu_memory_fallback()
 
     def _gpu_has_room_for_model(self, model_path: str, device_index: int, device_name: str) -> bool:
         """Check that the GPU has enough free memory to load ``model_path``.
@@ -2083,7 +2089,7 @@ class SpeechRecognitionManager:
         if memory is None or not os.path.exists(model_path):
             return True
         free_bytes, total_bytes = memory
-        needed_bytes = estimate_whispercpp_gpu_bytes(os.path.getsize(model_path))
+        needed_bytes = estimate_whispercpp_gpu_bytes(model_path)
         mib = 1024 * 1024
         if free_bytes >= needed_bytes:
             logger.info(
@@ -2105,15 +2111,23 @@ class SpeechRecognitionManager:
             total_bytes // mib,
             needed_bytes // mib,
         )
-        if not self._gpu_memory_fallback_notified:
-            self._gpu_memory_fallback_notified = True
-            _show_notification(
-                "Vocalinux: GPU memory full",
-                "Another program is using most of the GPU memory.\n"
-                "Dictation is running on the CPU for now.",
-                "dialog-information",
-            )
         return False
+
+    def _notify_gpu_memory_fallback(self) -> None:
+        """Tell the user once per session that a full GPU moved dictation to the CPU.
+
+        Called only after the CPU model loaded, so a load that fails or is
+        superseded neither shows the notice nor uses up the one-time flag.
+        """
+        if self._gpu_memory_fallback_notified:
+            return
+        self._gpu_memory_fallback_notified = True
+        _show_notification(
+            "Vocalinux: GPU memory full",
+            "Another program is using most of the GPU memory.\n"
+            "Dictation is running on the CPU for now.",
+            "dialog-information",
+        )
 
     def _warm_up_for_backend(self, backend: str) -> None:
         """Warm up only the backend that compiles shaders on first use."""
