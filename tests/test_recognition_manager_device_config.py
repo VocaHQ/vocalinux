@@ -2206,6 +2206,151 @@ class TestWhispercppGgmlDeviceSelection(unittest.TestCase):
         self.assertEqual(calls[-1][1]["context_params"], {"use_gpu": False})
         self.assertTrue(any("effective cpu backend" in entry.lower() for entry in logs.output))
 
+    _NVIDIA_GGML_DEVICE = {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 4060 Ti",
+        "backend_name": "Vulkan0",
+        "device_type": "discrete",
+    }
+    _MIB = 1024 * 1024
+
+    def _load_with_gpu_memory(
+        self: "TestWhispercppGgmlDeviceSelection",
+        manager: SpeechRecognitionManager,
+        memory: Optional[tuple[int, int]],
+        actual_backend: str = "vulkan",
+    ) -> tuple[list[tuple[str, dict[str, Any]]], list[str], MagicMock]:
+        import vocalinux.utils.whispercpp_model_info as whispercpp_info
+
+        with (
+            patch.object(whispercpp_info, "ggml_gpu_device_memory", return_value=memory),
+            patch("vocalinux.speech_recognition.recognition_manager._show_notification") as notify,
+            self.assertLogs(
+                "vocalinux.speech_recognition.recognition_manager", level="INFO"
+            ) as logs,
+        ):
+            calls = self._load_with_ggml_devices(
+                manager, [self._NVIDIA_GGML_DEVICE], [], actual_backend=actual_backend
+            )
+        return calls, logs.output, notify
+
+    def test_full_gpu_memory_loads_the_model_on_cpu(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        # whisper.cpp aborts the process when a GPU allocation fails, so the
+        # load must not be attempted on a GPU that cannot hold the model.
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+
+        calls, logs, notify = self._load_with_gpu_memory(
+            manager, (300 * self._MIB, 8192 * self._MIB)
+        )
+
+        self.assertEqual(calls[-1][1]["context_params"], {"use_gpu": False})
+        self.assertEqual(calls[-1][1]["n_threads"], 6)
+        self.assertTrue(any("Not enough free GPU memory" in entry for entry in logs))
+        self.assertTrue(any("effective cpu backend" in entry.lower() for entry in logs))
+        notify.assert_called_once()
+
+    def test_full_cuda_memory_loads_the_model_on_cpu(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+
+        calls, _logs, _notify = self._load_with_gpu_memory(
+            manager, (300 * self._MIB, 8192 * self._MIB), actual_backend="cuda"
+        )
+
+        self.assertEqual(calls[-1][1]["context_params"], {"use_gpu": False})
+
+    def test_enough_gpu_memory_keeps_the_gpu(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+
+        calls, logs, notify = self._load_with_gpu_memory(
+            manager, (4096 * self._MIB, 8192 * self._MIB)
+        )
+
+        self.assertEqual(calls[-1][1]["context_params"], {"gpu_device": 0})
+        self.assertFalse(any("Not enough free GPU memory" in entry for entry in logs))
+        notify.assert_not_called()
+
+    def test_unknown_gpu_memory_keeps_the_gpu(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+
+        calls, _logs, notify = self._load_with_gpu_memory(manager, None)
+
+        self.assertEqual(calls[-1][1]["context_params"], {"gpu_device": 0})
+        notify.assert_not_called()
+
+    def test_gpu_memory_notification_is_shown_once_per_session(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+        full = (300 * self._MIB, 8192 * self._MIB)
+
+        _calls, _logs, first = self._load_with_gpu_memory(manager, full)
+        calls, _logs, second = self._load_with_gpu_memory(manager, full)
+
+        first.assert_called_once()
+        second.assert_not_called()
+        self.assertEqual(calls[-1][1]["context_params"], {"use_gpu": False})
+
+    def test_gpu_memory_notice_waits_for_a_successful_cpu_load(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        import vocalinux.utils.whispercpp_model_info as whispercpp_info
+
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+        full = (300 * self._MIB, 8192 * self._MIB)
+
+        with (
+            patch.object(whispercpp_info, "ggml_gpu_device_memory", return_value=full),
+            patch("vocalinux.speech_recognition.recognition_manager._show_notification") as notify,
+            patch.object(
+                manager, "_load_model_with_compatible_params", side_effect=OSError("bad model")
+            ),
+        ):
+            with self.assertRaises(OSError):
+                self._load_with_ggml_devices(manager, [self._NVIDIA_GGML_DEVICE], [])
+        notify.assert_not_called()
+        self.assertFalse(manager._gpu_memory_fallback_notified)
+
+        _calls, _logs, later = self._load_with_gpu_memory(manager, full)
+        later.assert_called_once()
+
+    def test_reload_releases_the_previous_model_before_measuring(
+        self: "TestWhispercppGgmlDeviceSelection",
+    ) -> None:
+        # The loaded model's own VRAM must count as free on a reload, or a
+        # settings change on a GPU that fits one model would drop to the CPU.
+        import vocalinux.utils.whispercpp_model_info as whispercpp_info
+
+        manager = _make_manager(engine="whisper_cpp", whispercpp_gpu_device=None)
+        manager.model_size = "tiny"
+        manager.model = object()
+        seen_models = []
+
+        def _memory(_index: int) -> tuple[int, int]:
+            seen_models.append(manager.model)
+            return (4096 * self._MIB, 8192 * self._MIB)
+
+        with (
+            patch.object(whispercpp_info, "ggml_gpu_device_memory", side_effect=_memory),
+            patch("vocalinux.speech_recognition.recognition_manager._show_notification"),
+        ):
+            self._load_with_ggml_devices(manager, [self._NVIDIA_GGML_DEVICE], [])
+
+        self.assertEqual(seen_models, [None])
+
 
 class TestTranscription(unittest.TestCase):
     """Test transcription methods."""

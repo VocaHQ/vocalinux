@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import struct
 import subprocess
 from functools import cache, lru_cache
 from importlib.metadata import PackageNotFoundError, version
@@ -350,9 +351,8 @@ def detect_vulkan_devices() -> list[dict]:
     return devices
 
 
-@cache
-def detect_ggml_gpu_devices() -> Optional[list[dict[str, Any]]]:
-    """Return whisper.cpp's usable GPU devices in its device-selection order."""
+def _ggml_device_library() -> Optional[ctypes.CDLL]:
+    """Open pywhispercpp's native module with ggml's device API typed, if usable."""
     try:
         raw_version = version("pywhispercpp")
     except (ImportError, PackageNotFoundError):
@@ -382,14 +382,32 @@ def detect_ggml_gpu_devices() -> Optional[list[dict[str, Any]]]:
         library.ggml_backend_dev_description.restype = ctypes.c_char_p
         library.ggml_backend_dev_type.argtypes = [ctypes.c_void_p]
         library.ggml_backend_dev_type.restype = ctypes.c_int
+        return library
+    except (ImportError, OSError, AttributeError):
+        return None
 
+
+def _ggml_gpu_device_handles(library: ctypes.CDLL) -> list[tuple[int, Any]]:
+    """(device_type, handle) for each GPU/IGPU device, in whisper.cpp's order."""
+    handles = []
+    for registry_index in range(library.ggml_backend_dev_count()):
+        device = library.ggml_backend_dev_get(registry_index)
+        device_type = library.ggml_backend_dev_type(device)
+        # whisper.cpp counts every GPU/IGPU device, so never skip one here.
+        if device_type in (1, 2):
+            handles.append((device_type, device))
+    return handles
+
+
+@cache
+def detect_ggml_gpu_devices() -> Optional[list[dict[str, Any]]]:
+    """Return whisper.cpp's usable GPU devices in its device-selection order."""
+    library = _ggml_device_library()
+    if library is None:
+        return None
+    try:
         devices: list[dict[str, Any]] = []
-        for registry_index in range(library.ggml_backend_dev_count()):
-            device = library.ggml_backend_dev_get(registry_index)
-            device_type = library.ggml_backend_dev_type(device)
-            if device_type not in (1, 2):
-                continue
-            # whisper.cpp counts every GPU/IGPU device, so never skip one here.
+        for device_type, device in _ggml_gpu_device_handles(library):
             backend_name = library.ggml_backend_dev_name(device) or b"unknown"
             description = library.ggml_backend_dev_description(device) or backend_name
             devices.append(
@@ -401,8 +419,195 @@ def detect_ggml_gpu_devices() -> Optional[list[dict[str, Any]]]:
                 }
             )
         return devices
-    except (ImportError, OSError, AttributeError):
+    except (OSError, AttributeError):
         return None
+
+
+# GPU memory whisper.cpp uses besides the weights is the KV caches and the
+# compute buffers from whisper_init_state plus buffers the backend adds on the
+# first transcription. It follows the architecture, not the file size, so a
+# quantized model needs the same extra memory as its full-precision original.
+# Measured with the Vulkan backend (free memory before load vs after one 25 s
+# transcription), "extra" = used - file:
+#
+#   model            file MiB   used MiB   extra MiB   n_text_layer*n_text_state
+#   tiny                   74        259         185        4 * 384  =  1536
+#   base                  141        335         194        6 * 512  =  3072
+#   small.en              465        846         381       12 * 768  =  9216
+#   medium               1463       2178         715       24 * 1024 = 24576
+#   large-v3-turbo       1549       1846         296        4 * 1280 =  5120
+#
+# The extra is dominated by the decoder KV caches, which scale with
+# n_text_layer * n_text_state; 0.023 MiB per unit plus 200 MiB covers every row.
+_WHISPERCPP_GPU_BYTES_PER_TEXT_UNIT = int(0.023 * 1024 * 1024)
+_WHISPERCPP_GPU_FIXED_OVERHEAD = 200 * 1024 * 1024
+# Used when the file has no readable ggml header: scaled from the file size.
+_WHISPERCPP_GPU_FALLBACK_WEIGHT_FACTOR = 1.42
+# Left free after the load for the driver and for other programs.
+_WHISPERCPP_GPU_HEADROOM = 128 * 1024 * 1024
+_GGML_FILE_MAGIC = 0x67676D6C
+
+
+def _whispercpp_text_decoder_units(model_path: str) -> Optional[int]:
+    """Return n_text_layer * n_text_state from a ggml whisper model header."""
+    try:
+        with open(model_path, "rb") as model_file:
+            header = model_file.read(4 + 11 * 4)
+    except OSError:
+        return None
+    if len(header) < 48:
+        return None
+    magic, *hparams = struct.unpack("<I11i", header)
+    if magic != _GGML_FILE_MAGIC:
+        return None
+    # n_vocab, n_audio_ctx, n_audio_state, n_audio_head, n_audio_layer,
+    # n_text_ctx, n_text_state, n_text_head, n_text_layer, n_mels, ftype
+    n_text_state, n_text_layer = int(hparams[6]), int(hparams[8])
+    if not (0 < n_text_state <= 16384 and 0 < n_text_layer <= 256):
+        return None
+    return n_text_layer * n_text_state
+
+
+def estimate_whispercpp_gpu_bytes(model_path: str) -> int:
+    """Estimate the GPU memory needed to load and run a ggml model file."""
+    file_bytes = os.path.getsize(model_path)
+    units = _whispercpp_text_decoder_units(model_path)
+    if units is None:
+        needed = int(file_bytes * _WHISPERCPP_GPU_FALLBACK_WEIGHT_FACTOR)
+    else:
+        needed = file_bytes + units * _WHISPERCPP_GPU_BYTES_PER_TEXT_UNIT
+    return needed + _WHISPERCPP_GPU_FIXED_OVERHEAD + _WHISPERCPP_GPU_HEADROOM
+
+
+_NVML_ERROR_NO_PERMISSION = 4
+
+
+def _nvml_free_memory(device_name: str, cuda_devices_named: int = 1) -> Optional[tuple[int, int]]:
+    """Free/total memory of the one NVIDIA GPU named ``device_name``, via NVML.
+
+    ggml's CUDA memory query calls cudaMemGetInfo under CUDA_CHECK, which
+    aborts the process when there is not even room for a CUDA context, i.e.
+    exactly when this check matters. NVML reads the driver's numbers without
+    creating a context. Returns None unless exactly one NVML device matches,
+    because CUDA and NVML can enumerate devices in different orders.
+
+    NVML can deny a device (NVML_ERROR_NO_PERMISSION) that CUDA may still be
+    able to use, so a denied device could be the selected card. It is only
+    ruled out when ggml sees ``cuda_devices_named == 1`` CUDA device with this
+    name, NVML can read exactly one, and CUDA_VISIBLE_DEVICES does not hide
+    devices from CUDA; otherwise the memory is unknown.
+    """
+    try:
+        nvml = ctypes.CDLL("libnvidia-ml.so.1")
+    except OSError:
+        return None
+
+    class _NvmlMemory(ctypes.Structure):
+        _fields_ = [
+            ("total", ctypes.c_ulonglong),
+            ("free", ctypes.c_ulonglong),
+            ("used", ctypes.c_ulonglong),
+        ]
+
+    try:
+        if nvml.nvmlInit_v2() != 0:
+            return None
+    except AttributeError:
+        return None
+    try:
+        count = ctypes.c_uint(0)
+        if nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
+            return None
+        named = []
+        denied = 0
+        for index in range(count.value):
+            handle = ctypes.c_void_p()
+            status = nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle))
+            if status == _NVML_ERROR_NO_PERMISSION:
+                denied += 1
+                continue
+            if status != 0:
+                # Any other unreadable device could be a second card with this name.
+                return None
+            name = ctypes.create_string_buffer(96)
+            if nvml.nvmlDeviceGetName(handle, name, ctypes.c_uint(96)) != 0:
+                return None
+            if name.value.decode("utf-8", errors="replace") == device_name:
+                named.append(handle)
+        # Identical cards cannot be told apart by name, so the memory of the
+        # selected one is unknown; never report one card's memory for another.
+        if len(named) != 1:
+            return None
+        if denied and (cuda_devices_named != 1 or os.environ.get("CUDA_VISIBLE_DEVICES")):
+            # The denied device could be the card CUDA is using.
+            return None
+        memory = _NvmlMemory()
+        if nvml.nvmlDeviceGetMemoryInfo(named[0], ctypes.byref(memory)) != 0:
+            return None
+        return int(memory.free), int(memory.total)
+    except AttributeError:
+        return None
+    finally:
+        try:
+            nvml.nvmlShutdown()
+        except AttributeError:
+            pass
+
+
+def ggml_gpu_device_memory(device_index: int) -> Optional[tuple[int, int]]:
+    """Return ``(free_bytes, total_bytes)`` for a ggml GPU device, if known.
+
+    ``device_index`` counts GPU devices the way :func:`detect_ggml_gpu_devices`
+    does. CUDA devices are read through NVML (see :func:`_nvml_free_memory`);
+    other backends through ``ggml_backend_dev_memory`` on the requested
+    device only. Returns None when the memory cannot be read reliably.
+    """
+    library = _ggml_device_library()
+    if library is None:
+        return None
+    try:
+        handles = _ggml_gpu_device_handles(library)
+        if not 0 <= device_index < len(handles):
+            return None
+        device = handles[device_index][1]
+        backend_name = (library.ggml_backend_dev_name(device) or b"").decode(
+            "utf-8", errors="replace"
+        )
+        if backend_name.upper().startswith("CUDA"):
+            description = library.ggml_backend_dev_description(device) or b""
+            same_name = sum(
+                1
+                for _index, other in handles
+                if (library.ggml_backend_dev_name(other) or b"").upper().startswith(b"CUDA")
+                and (library.ggml_backend_dev_description(other) or b"") == description
+            )
+            return _nvml_free_memory(
+                description.decode("utf-8", errors="replace"), cuda_devices_named=same_name
+            )
+
+        library.ggml_backend_dev_memory.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        library.ggml_backend_dev_memory.restype = None
+        free_bytes = ctypes.c_size_t(0)
+        total_bytes = ctypes.c_size_t(0)
+        library.ggml_backend_dev_memory(device, ctypes.byref(free_bytes), ctypes.byref(total_bytes))
+    except (OSError, AttributeError):
+        return None
+    free, total = free_bytes.value, total_bytes.value
+    if total == 0:
+        return None
+    if free > total:
+        # ggml-vulkan computes heapBudget - heapUsage unsigned; a heap over
+        # budget wraps to a huge value. Nothing is free in that case.
+        return 0, total
+    if free == total:
+        # Without VK_EXT_memory_budget ggml-vulkan reports the heap size as
+        # both values, which says nothing about what other programs use.
+        return None
+    return free, total
 
 
 def _prefer_discrete_vulkan_device() -> Optional[int]:

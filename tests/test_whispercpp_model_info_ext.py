@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from vocalinux.utils import whispercpp_model_info as _whispercpp_model_info
 
 _REAL_GGML_DEVICE_PROBE = _whispercpp_model_info.detect_ggml_gpu_devices
+_REAL_GGML_MEMORY_PROBE = _whispercpp_model_info.ggml_gpu_device_memory
 
 
 def _fake_ggml_library(registry: list[tuple[str, str, int]]) -> MagicMock:
@@ -61,6 +62,279 @@ def _run_ggml_probe(
                 return _REAL_GGML_DEVICE_PROBE()
         with patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=native_library):
             return _REAL_GGML_DEVICE_PROBE()
+
+
+def _run_ggml_memory_probe(
+    registry: list[tuple[str, str, int]],
+    device_index: int,
+    memory_by_pointer: Optional[dict[int, tuple[int, int]]] = None,
+    library: Optional[Any] = None,
+) -> Optional[tuple[int, int]]:
+    native_library = library if library is not None else _fake_ggml_library(registry)
+    memory_by_pointer = memory_by_pointer or {}
+
+    def _device_memory(pointer: int, free_ref: Any, total_ref: Any) -> None:
+        free_bytes, total_bytes = memory_by_pointer.get(pointer, (0, 0))
+        free_ref._obj.value = free_bytes
+        total_ref._obj.value = total_bytes
+
+    if library is None:
+        native_library.ggml_backend_dev_memory.side_effect = _device_memory
+    from vocalinux.utils import pywhispercpp_loader
+
+    with (
+        patch.object(_whispercpp_model_info, "version", return_value="1.5.0"),
+        patch.object(pywhispercpp_loader, "preload_shared_libraries"),
+        patch.dict(sys.modules, {"_pywhispercpp": SimpleNamespace(__file__="/fake/x.so")}),
+        patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=native_library),
+    ):
+        return _REAL_GGML_MEMORY_PROBE(device_index)
+
+
+class TestGgmlGpuDeviceMemory(unittest.TestCase):
+    """Free/total memory comes from the selected ggml GPU device only."""
+
+    REGISTRY = [
+        ("Vulkan0", "Intel Arc", 2),
+        ("CPU", "CPU backend", 0),
+        ("Vulkan1", "NVIDIA GeForce GTX 1050", 1),
+    ]
+
+    def test_reports_memory_for_the_gpu_ordinal(self) -> None:
+        # GPU ordinal 1 is registry entry 3 (pointer 3); the CPU is skipped.
+        memory = _run_ggml_memory_probe(self.REGISTRY, 1, {1: (10, 20), 3: (1500, 4096)})
+        self.assertEqual(memory, (1500, 4096))
+
+    def test_out_of_range_ordinal_is_unknown(self) -> None:
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 2, {1: (1, 2)}))
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, -1, {1: (1, 2)}))
+
+    def test_zero_total_is_unknown(self) -> None:
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (0, 0)}))
+
+    def test_vulkan_heap_over_budget_reports_nothing_free(self) -> None:
+        # budget - usage wraps around in unsigned arithmetic.
+        wrapped = 2**64 - 100 * 1024 * 1024
+        self.assertEqual(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (wrapped, 4096)}), (0, 4096))
+
+    def test_vulkan_without_memory_budget_is_unknown(self) -> None:
+        # Without VK_EXT_memory_budget ggml reports the heap size for both.
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (4096, 4096)}))
+
+    def test_cuda_reads_nvml_and_never_queries_ggml(self) -> None:
+        registry = [
+            ("CUDA0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+            ("CUDA1", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+            ("Vulkan0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+        ]
+        library = _fake_ggml_library(registry)
+        with patch.object(
+            _whispercpp_model_info, "_nvml_free_memory", return_value=(700, 12000)
+        ) as nvml:
+            memory = _run_ggml_memory_probe(registry, 0, library=library)
+        self.assertEqual(memory, (700, 12000))
+        nvml.assert_called_once_with(
+            "NVIDIA RTX 4000 Ada Generation Laptop GPU", cuda_devices_named=2
+        )
+        library.ggml_backend_dev_memory.assert_not_called()
+
+    def test_cuda_without_nvml_is_unknown(self) -> None:
+        registry = [("CUDA0", "NVIDIA GPU", 1)]
+        with patch.object(_whispercpp_model_info.ctypes, "CDLL", side_effect=OSError):
+            self.assertIsNone(_whispercpp_model_info._nvml_free_memory("NVIDIA GPU"))
+        with patch.object(_whispercpp_model_info, "_nvml_free_memory", return_value=None):
+            self.assertIsNone(_run_ggml_memory_probe(registry, 0))
+
+    def test_binding_without_memory_api_is_unknown(self) -> None:
+        library = _fake_ggml_library(self.REGISTRY)
+        del library.ggml_backend_dev_memory
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, library=library))
+
+
+def _write_ggml_model(
+    directory: str, name: str, file_mib: float, text_layer: int, text_state: int
+) -> str:
+    """Write a sparse file with a whisper ggml header and the given size."""
+    import os
+    import struct
+
+    path = os.path.join(directory, name)
+    hparams = [51865, 1500, text_state, 8, text_layer, 448, text_state, 8, text_layer, 80, 1]
+    with open(path, "wb") as model_file:
+        model_file.write(struct.pack("<I11i", 0x67676D6C, *hparams))
+        model_file.truncate(int(file_mib * 1024 * 1024))
+    return path
+
+
+class _FakeNvml:
+    """Minimal NVML stand-in: devices are (name, free, total, memory_status)."""
+
+    def __init__(self, devices: list[tuple[str, int, int, int]]) -> None:
+        self.devices = devices
+        self.memory_queries: list[int] = []
+        self.handle_status: dict[int, int] = {}
+
+    def nvmlInit_v2(self) -> int:
+        return 0
+
+    def nvmlShutdown(self) -> int:
+        return 0
+
+    def nvmlDeviceGetCount_v2(self, count_ref: Any) -> int:
+        count_ref._obj.value = len(self.devices)
+        return 0
+
+    def nvmlDeviceGetHandleByIndex_v2(self, index: int, handle_ref: Any) -> int:
+        handle_ref._obj.value = index + 1
+        return self.handle_status.get(index, 0)
+
+    def nvmlDeviceGetName(self, handle: Any, buffer: Any, _size: Any) -> int:
+        buffer.value = self.devices[handle.value - 1][0].encode()
+        return 0
+
+    def nvmlDeviceGetMemoryInfo(self, handle: Any, memory_ref: Any) -> int:
+        index = handle.value - 1
+        self.memory_queries.append(index)
+        _name, free, total, status = self.devices[index]
+        memory_ref._obj.free = free
+        memory_ref._obj.total = total
+        return status
+
+
+class TestNvmlFreeMemory(unittest.TestCase):
+    """CUDA memory comes from NVML, matched to the ggml device by name."""
+
+    def _query(
+        self,
+        devices: list[tuple[str, int, int, int]],
+        name: str,
+        handle_status: Optional[dict[int, int]] = None,
+        cuda_devices_named: int = 1,
+        environ: Optional[dict[str, str]] = None,
+    ) -> Any:
+        fake = _FakeNvml(devices)
+        fake.handle_status = handle_status or {}
+        with (
+            patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=fake),
+            patch.dict(_whispercpp_model_info.os.environ, environ or {}, clear=True),
+        ):
+            memory = _whispercpp_model_info._nvml_free_memory(
+                name, cuda_devices_named=cuda_devices_named
+            )
+            return memory, fake
+
+    def test_reads_the_named_card(self) -> None:
+        memory, fake = self._query(
+            [("NVIDIA A", 100, 1000, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B"
+        )
+        self.assertEqual(memory, (700, 12000))
+        self.assertEqual(fake.memory_queries, [1])
+
+    def test_identical_cards_are_unknown(self) -> None:
+        memory, fake = self._query(
+            [("NVIDIA B", 100, 12000, 0), ("NVIDIA B", 9000, 12000, 0)], "NVIDIA B"
+        )
+        self.assertIsNone(memory)
+        self.assertEqual(fake.memory_queries, [])
+
+    def test_identical_cards_stay_unknown_when_one_read_fails(self) -> None:
+        memory, _fake = self._query(
+            [("NVIDIA B", 100, 12000, 999), ("NVIDIA B", 9000, 12000, 0)], "NVIDIA B"
+        )
+        self.assertIsNone(memory)
+
+    def test_restricted_gpu_is_skipped_when_cuda_sees_one_such_card(self) -> None:
+        # NVML lists GPUs the user may not open (NVML_ERROR_NO_PERMISSION).
+        memory, fake = self._query(
+            [("NVIDIA A", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B", {0: 4}
+        )
+        self.assertEqual(memory, (700, 12000))
+        self.assertEqual(fake.memory_queries, [1])
+
+    def test_restricted_gpu_may_be_the_selected_card(self) -> None:
+        # CUDA sees two cards with this name but NVML can read only one.
+        memory, fake = self._query(
+            [("NVIDIA B", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)],
+            "NVIDIA B",
+            {0: 4},
+            cuda_devices_named=2,
+        )
+        self.assertIsNone(memory)
+        self.assertEqual(fake.memory_queries, [])
+
+    def test_restricted_gpu_with_cuda_visible_devices_is_unknown(self) -> None:
+        # CUDA_VISIBLE_DEVICES can hide the readable card from CUDA.
+        memory, _fake = self._query(
+            [("NVIDIA B", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)],
+            "NVIDIA B",
+            {0: 4},
+            environ={"CUDA_VISIBLE_DEVICES": "0"},
+        )
+        self.assertIsNone(memory)
+
+    def test_other_handle_errors_are_unknown(self) -> None:
+        memory, _fake = self._query(
+            [("NVIDIA A", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B", {0: 999}
+        )
+        self.assertIsNone(memory)
+
+    def test_failed_read_is_unknown(self) -> None:
+        memory, _fake = self._query([("NVIDIA B", 700, 12000, 999)], "NVIDIA B")
+        self.assertIsNone(memory)
+
+    def test_no_matching_name_is_unknown(self) -> None:
+        memory, _fake = self._query([("NVIDIA A", 700, 12000, 0)], "NVIDIA B")
+        self.assertIsNone(memory)
+
+
+class TestWhispercppGpuMemoryEstimate(unittest.TestCase):
+    """The estimate must cover the weights plus whisper.cpp's state buffers."""
+
+    MIB = 1024 * 1024
+    # name, file MiB, n_text_layer, n_text_state, GPU MiB used by load + one
+    # transcription (Vulkan backend).
+    MEASURED = [
+        ("tiny", 74, 4, 384, 259),
+        ("base", 141, 6, 512, 335),
+        ("small.en", 465, 12, 768, 846),
+        ("medium", 1463, 24, 1024, 2178),
+        ("large-v3-turbo", 1549, 4, 1280, 1846),
+    ]
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def _estimate_mib(self, name: str, file_mib: float, layers: int, state: int) -> float:
+        path = _write_ggml_model(self._tmp.name, name, file_mib, layers, state)
+        return _whispercpp_model_info.estimate_whispercpp_gpu_bytes(path) / self.MIB
+
+    def test_estimate_covers_measured_usage(self) -> None:
+        for name, file_mib, layers, state, used_mib in self.MEASURED:
+            self.assertGreaterEqual(self._estimate_mib(name, file_mib, layers, state), used_mib)
+
+    def test_quantized_model_needs_the_same_extra_memory_as_its_original(self) -> None:
+        # Quantization shrinks the weights, not the KV caches and buffers.
+        full = self._estimate_mib("medium", 1463, 24, 1024)
+        quantized = self._estimate_mib("medium-q5_0", 514, 24, 1024)
+        self.assertAlmostEqual(full - quantized, 1463 - 514, delta=1)
+        # Full medium used 715 MiB beyond its weights.
+        self.assertGreaterEqual(quantized - 514, 715)
+
+    def test_short_decoder_model_is_not_overestimated(self) -> None:
+        # large-v3-turbo used 1846 MiB; stay within its weights + 512 MiB.
+        self.assertLess(self._estimate_mib("turbo", 1549, 4, 1280), 1549 + 512)
+
+    def test_file_without_ggml_header_scales_with_size(self) -> None:
+        import os
+
+        path = os.path.join(self._tmp.name, "not-ggml.bin")
+        with open(path, "wb") as model_file:
+            model_file.truncate(100 * self.MIB)
+        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes(path) / self.MIB
+        self.assertGreater(estimate, 142)
 
 
 class TestComputeBackendClass(unittest.TestCase):
