@@ -369,7 +369,6 @@ def test_opening_simple_mode_describes_the_current_model_instead_of_resetting_it
 
     dialog.simple_multi_switch.set_active.assert_called_once_with(False)
     dialog.simple_language_combo.set_active_id.assert_called_once_with("en-us")
-    dialog.simple_language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
     # medium sits one step above the recommended small, which is "most accurate".
     dialog.simple_priority_combo.set_active_id.assert_called_once_with(ACCURATE)
     assert dialog._simple_syncing is False
@@ -402,9 +401,6 @@ def test_follow_layout_shows_and_disables_the_resolved_simple_language(
 
     dialog.simple_language_combo.set_active_id.assert_called_once_with("de")
     dialog.simple_language_row.set_sensitive.assert_called_once_with(False)
-    dialog.simple_language_row.set_subtitle.assert_called_once_with(
-        "Turn off Follow keyboard layout in Advanced to choose a language"
-    )
     dialog.simple_language_row.set_tooltip_text.assert_called_once_with(
         "Follows your keyboard layout. Turn off Follow keyboard layout "
         "in Advanced to pick a language."

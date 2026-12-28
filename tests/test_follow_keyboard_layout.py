@@ -121,11 +121,14 @@ def test_layout_hints_keep_search_matches(
         dialog_class._build_engine_section(dialog)
 
     dialog.language_combo.get_active_id.return_value = "de"
+    dialog._search_baseline = {}
     for active in (False, True, False):
         dialog.follow_layout_switch.get_active.return_value = active
         dialog_class._sync_follow_layout_controls(dialog)
         dialog_class._sync_simple_from_advanced(dialog)
         assert row_type.matches_query(getattr(dialog, name), query)
+        assert row_type.matches_query(dialog.simple_language_row, "advanced") is active
+    assert dialog._on_search_changed.call_count == 2
 
 
 def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any]) -> None:
@@ -137,6 +140,9 @@ def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any
     assert dialog._follow_layout_active is True
     dialog.follow_layout_row.set_sensitive.assert_called_once_with(True)
     dialog.language_row.set_sensitive.assert_called_once_with(False)
+    dialog.simple_language_row.set_subtitle.assert_called_once_with(
+        "Turn off Follow keyboard layout in Advanced to choose a language"
+    )
     dialog.language_row.set_subtitle.assert_called_once_with(
         "Turn off Follow keyboard layout to choose a language"
     )
@@ -155,6 +161,7 @@ def test_leaving_the_mode_off_leaves_the_picker_usable(dialog_class: type[Any]) 
 
     assert dialog._follow_layout_active is False
     dialog.language_row.set_sensitive.assert_called_once_with(True)
+    dialog.simple_language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
     dialog.language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
     dialog.model_variant_row.set_subtitle.assert_called_once_with(
         "Variant for language, speed, or memory use"
