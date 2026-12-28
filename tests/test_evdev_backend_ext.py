@@ -2129,6 +2129,48 @@ class TestEvdevGrabAndForwarding:
         assert backend._forwarders == {}
         assert device in backend.devices
 
+    @pytest.mark.parametrize("pass_through", [True, False])
+    def test_push_to_talk_ignores_ctrl_alt_l(self, pass_through: bool) -> None:
+        """A lock shortcut reaches the desktop without starting or stopping dictation."""
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.set_pass_shortcut_to_apps(pass_through)
+        device, forwarder = MagicMock(), MagicMock()
+        backend._forwarders = {10: forwarder}
+        backend._forwarded_held = {10: set()}
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        # Right Ctrl, Right Alt, L. Release Ctrl before Alt.
+        events = [
+            self._key_event(c, v)
+            for c, v in [(97, 1), (100, 1), (38, 1), (38, 0), (97, 0), (100, 0)]
+        ]
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            for event in events:
+                backend._hub._dispatch_event(10, device, event, (backend,))
+            assert [c.args[0] for c in forwarder.write_event.call_args_list] == events
+            thread.assert_not_called()
+            for value in (1, 2, 0):
+                backend._hub._dispatch_event(10, device, self._key_event(100, value), (backend,))
+            assert thread.call_args_list == [
+                call(target=backend.key_press_callback, daemon=True),
+                call(target=backend.key_release_callback, daemon=True),
+            ]
+
+    def test_push_to_talk_forgets_unplugged_modifier(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        first, second = MagicMock(), MagicMock()
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._handle_key_event(self._key_event(29), first)
+            backend._handle_key_event(self._key_event(100), second)
+            backend._drop_device_state(10, first)
+            backend._handle_key_event(self._key_event(100, 0), second)
+            thread.assert_not_called()
+            backend._handle_key_event(self._key_event(100), second)
+            backend._handle_key_event(self._key_event(100, 0), second)
+            assert thread.call_count == 2
+
     def test_event_is_shortcut_pure_modifier(self) -> None:
         """The configured modifier is consumed entirely; other keys are not."""
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt")  # KEY_RIGHTALT=100

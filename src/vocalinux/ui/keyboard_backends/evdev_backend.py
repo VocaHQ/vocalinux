@@ -295,6 +295,8 @@ MODIFIER_KEY_CODES: dict[str, set[int]] = {
     "right_shift": {KEY_RIGHTSHIFT},
 }
 
+_MODIFIER_CODES: set[int] = set().union(*MODIFIER_KEY_CODES.values())
+
 # Layout-independent named main-key tokens -> evdev ecodes attribute name
 # (navigation/editing and numeric keypad).
 _FIXED_EVDEV_KEYS: dict[str, str] = {
@@ -1060,7 +1062,7 @@ class EvdevDeviceHub:
                     # End of dropped sequence — clear stale state
                     self._dropped_devices.discard(fd)
                     for engine in engines:
-                        engine.key_pressed_devices.discard(id(device))
+                        engine._forget_modifier_keys(device)
                     # Release keys the clone still thinks are held before
                     # the SYN_REPORT reaches it, atomically.
                     self._resync_clone_key_state(fd, device, engines, generation)
@@ -1817,6 +1819,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self.last_key_press_time: float = 0.0
         self.double_tap_threshold = 0.3  # seconds
         self.key_pressed_devices: set[int] = set()
+        self._ptt_modifiers: set[tuple[int, int]] = set()
+        self._ptt_ignored: set[tuple[int, int]] = set()
 
         # Combo (modifier+key) state. Populated by _resolve_combo_targets().
         self._combo_main_code: Optional[int] = None
@@ -1962,9 +1966,15 @@ class EvdevKeyboardBackend(KeyboardBackend):
             held = set()
         self._release_lost_gesture_keys(device, held)
 
+    def _forget_modifier_keys(self, device: InputDevice) -> None:
+        device_id = id(device)
+        self.key_pressed_devices.discard(device_id)
+        self._ptt_modifiers = {key for key in self._ptt_modifiers if key[0] != device_id}
+        self._ptt_ignored = {key for key in self._ptt_ignored if key[0] != device_id}
+
     def _drop_device_state(self, fd: int, device: InputDevice) -> None:
         """Forget shortcut bookkeeping tied to a removed device's fd."""
-        self.key_pressed_devices.discard(id(device))
+        self._forget_modifier_keys(device)
         # A disconnect can swallow a release mid-hold. Only this device's keys
         # count: unplugging another keyboard must not end a hands-free session.
         self._release_lost_gesture_keys(device, set())
@@ -1978,6 +1988,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
     def _drop_all_device_state(self) -> None:
         """Forget every fd-scoped shortcut pairing (shared layer teardown)."""
+        self._ptt_modifiers.clear()
+        self._ptt_ignored.clear()
         self._withheld_modifier = {}
         self._combo_swallowed = set()
         self._reset_gesture(stop_session=True)
@@ -2077,6 +2089,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
         # Refresh combo targets and drop any stale per-engine fd state.
         self._resolve_combo_targets()
         self.key_pressed_devices = set()
+        self._ptt_modifiers.clear()
+        self._ptt_ignored.clear()
         self._withheld_modifier = {}
 
         self.active = self._hub.register(self)
@@ -2289,6 +2303,24 @@ class EvdevKeyboardBackend(KeyboardBackend):
             value = event.value  # 0 = release, 1 = press, 2 = repeat
 
             target_codes = self._get_target_key_codes()
+
+            if self._mode == "push_to_talk" and not self.hold_or_double_tap_active:
+                source = (id(device), code)
+                if code not in target_codes:
+                    if code in _MODIFIER_CODES:
+                        if value == 1:
+                            self._ptt_modifiers.add(source)
+                        elif value == 0:
+                            self._ptt_modifiers.discard(source)
+                    return
+                # Ctrl+Right Alt+L is a desktop shortcut, not a dictation hold.
+                # Pair the ignored press with its release even if Ctrl goes up first.
+                if value == 1 and self._ptt_modifiers:
+                    self._ptt_ignored.add(source)
+                    return
+                if value == 0 and source in self._ptt_ignored:
+                    self._ptt_ignored.discard(source)
+                    return
 
             # Check if this is our target modifier key
             if code in target_codes:
