@@ -247,6 +247,20 @@ def _use_legacy_ggml_gpu_detection(
 
 
 @pytest.fixture(autouse=True)
+def _no_real_gpu_memory_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[None, None, None]:
+    """Never query a real GPU's free memory from tests; opt in by patching."""
+    from vocalinux.utils import whispercpp_model_info as _wmi
+
+    def _unknown(_device_index: int) -> None:
+        return None
+
+    monkeypatch.setattr(_wmi, "ggml_gpu_device_memory", _unknown)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _cleanup_ibus_server():
     """Stop any leftover IBus socket server threads after each test.
 

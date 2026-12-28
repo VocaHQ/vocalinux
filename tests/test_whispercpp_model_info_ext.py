@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from vocalinux.utils import whispercpp_model_info as _whispercpp_model_info
 
 _REAL_GGML_DEVICE_PROBE = _whispercpp_model_info.detect_ggml_gpu_devices
+_REAL_GGML_MEMORY_PROBE = _whispercpp_model_info.ggml_gpu_device_memory
 
 
 def _fake_ggml_library(registry: list[tuple[str, str, int]]) -> MagicMock:
@@ -61,6 +62,76 @@ def _run_ggml_probe(
                 return _REAL_GGML_DEVICE_PROBE()
         with patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=native_library):
             return _REAL_GGML_DEVICE_PROBE()
+
+
+def _run_ggml_memory_probe(
+    registry: list[tuple[str, str, int]],
+    device_index: int,
+    memory_by_pointer: Optional[dict[int, tuple[int, int]]] = None,
+    library: Optional[Any] = None,
+) -> Optional[tuple[int, int]]:
+    native_library = library if library is not None else _fake_ggml_library(registry)
+    memory_by_pointer = memory_by_pointer or {}
+
+    def _device_memory(pointer: int, free_ref: Any, total_ref: Any) -> None:
+        free_bytes, total_bytes = memory_by_pointer.get(pointer, (0, 0))
+        free_ref._obj.value = free_bytes
+        total_ref._obj.value = total_bytes
+
+    if library is None:
+        native_library.ggml_backend_dev_memory.side_effect = _device_memory
+    from vocalinux.utils import pywhispercpp_loader
+
+    with (
+        patch.object(_whispercpp_model_info, "version", return_value="1.5.0"),
+        patch.object(pywhispercpp_loader, "preload_shared_libraries"),
+        patch.dict(sys.modules, {"_pywhispercpp": SimpleNamespace(__file__="/fake/x.so")}),
+        patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=native_library),
+    ):
+        return _REAL_GGML_MEMORY_PROBE(device_index)
+
+
+class TestGgmlGpuDeviceMemory(unittest.TestCase):
+    """Free/total memory comes from the selected ggml GPU device only."""
+
+    REGISTRY = [
+        ("Vulkan0", "Intel Arc", 2),
+        ("CPU", "CPU backend", 0),
+        ("Vulkan1", "NVIDIA GeForce GTX 1050", 1),
+    ]
+
+    def test_reports_memory_for_the_gpu_ordinal(self) -> None:
+        # GPU ordinal 1 is registry entry 3 (pointer 3); the CPU is skipped.
+        memory = _run_ggml_memory_probe(self.REGISTRY, 1, {1: (10, 20), 3: (1500, 4096)})
+        self.assertEqual(memory, (1500, 4096))
+
+    def test_out_of_range_ordinal_is_unknown(self) -> None:
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 2, {1: (1, 2)}))
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, -1, {1: (1, 2)}))
+
+    def test_zero_total_is_unknown(self) -> None:
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (0, 0)}))
+
+    def test_binding_without_memory_api_is_unknown(self) -> None:
+        library = _fake_ggml_library(self.REGISTRY)
+        del library.ggml_backend_dev_memory
+        self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, library=library))
+
+
+class TestWhispercppGpuMemoryEstimate(unittest.TestCase):
+    """The estimate must cover the weights plus whisper.cpp's state buffers."""
+
+    def test_estimate_covers_measured_usage(self) -> None:
+        # (file MiB, GPU MiB used by load + one transcription), Vulkan backend.
+        measured = [(74, 259), (141, 335), (465, 846), (1463, 2178), (1549, 1846)]
+        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes
+        mib = 1024 * 1024
+        for file_mib, used_mib in measured:
+            self.assertGreaterEqual(estimate(file_mib * mib), used_mib * mib)
+
+    def test_estimate_grows_with_the_model(self) -> None:
+        estimate = _whispercpp_model_info.estimate_whispercpp_gpu_bytes
+        self.assertLess(estimate(75 * 1024 * 1024), estimate(1500 * 1024 * 1024))
 
 
 class TestComputeBackendClass(unittest.TestCase):

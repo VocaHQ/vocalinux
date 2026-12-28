@@ -636,6 +636,7 @@ class SpeechRecognitionManager:
         self.whispercpp_no_speech_thold = kwargs.get("whispercpp_no_speech_thold", 0.6)
         self.whispercpp_n_threads = cast(Optional[int], kwargs.get("whispercpp_n_threads", None))
         self._whispercpp_effective_threads: Optional[int] = None
+        self._gpu_memory_fallback_notified = False
         self.whispercpp_gpu_device = kwargs.get("whispercpp_gpu_device", None)
 
         # Remote API settings
@@ -1980,6 +1981,19 @@ class SpeechRecognitionManager:
                 actual_gpu_backend,
             )
 
+        if (
+            runtime_backend in (ComputeBackend.VULKAN, ComputeBackend.CUDA)
+            and ggml_devices
+            and selected_gpu_device is not None
+        ):
+            # Release the previous model first so its GPU memory counts as free.
+            self.model = None
+            if not self._gpu_has_room_for_model(model_path, selected_gpu_device, runtime_info):
+                use_gpu = False
+                selected_gpu_device = None
+                runtime_backend = ComputeBackend.CPU
+                runtime_info = detect_cpu_info()
+
         logger.info(
             "whisper.cpp requesting %s backend: %s",
             get_backend_display_name(runtime_backend),
@@ -2050,6 +2064,56 @@ class SpeechRecognitionManager:
 
         self._model_initialized = True
         logger.info("whisper.cpp engine initialized successfully.")
+
+    def _gpu_has_room_for_model(self, model_path: str, device_index: int, device_name: str) -> bool:
+        """Check that the GPU has enough free memory to load ``model_path``.
+
+        whisper.cpp aborts the whole process (SIGABRT in whisper_model_load)
+        when a GPU buffer allocation fails, so running out of VRAM cannot be
+        caught after the fact. Another program holding VRAM (a game, a local
+        LLM) when the model is loaded or reloaded after an idle unload would
+        otherwise kill Vocalinux. Returns True when the memory is unknown.
+        """
+        from ..utils.whispercpp_model_info import (
+            estimate_whispercpp_gpu_bytes,
+            ggml_gpu_device_memory,
+        )
+
+        memory = ggml_gpu_device_memory(device_index)
+        if memory is None or not os.path.exists(model_path):
+            return True
+        free_bytes, total_bytes = memory
+        needed_bytes = estimate_whispercpp_gpu_bytes(os.path.getsize(model_path))
+        mib = 1024 * 1024
+        if free_bytes >= needed_bytes:
+            logger.info(
+                "GPU memory on %s: %d MiB free of %d MiB; model needs about %d MiB",
+                device_name,
+                free_bytes // mib,
+                total_bytes // mib,
+                needed_bytes // mib,
+            )
+            return True
+
+        logger.warning(
+            "Not enough free GPU memory on %s for the '%s' model: %d MiB free of %d MiB, "
+            "about %d MiB needed. Loading on the CPU instead; the GPU is tried again "
+            "the next time the model loads.",
+            device_name,
+            self.model_size,
+            free_bytes // mib,
+            total_bytes // mib,
+            needed_bytes // mib,
+        )
+        if not self._gpu_memory_fallback_notified:
+            self._gpu_memory_fallback_notified = True
+            _show_notification(
+                "Vocalinux: GPU memory full",
+                "Another program is using most of the GPU memory.\n"
+                "Dictation is running on the CPU for now.",
+                "dialog-information",
+            )
+        return False
 
     def _warm_up_for_backend(self, backend: str) -> None:
         """Warm up only the backend that compiles shaders on first use."""
