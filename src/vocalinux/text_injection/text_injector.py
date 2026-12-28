@@ -141,6 +141,26 @@ class _InjectionAborted(Exception):
     """Raised inside injection helpers when shutdown cuts an injection short."""
 
 
+def _describe_process_error(error: BaseException) -> str:
+    """Describe a failed type/paste command without its arguments.
+
+    Typing tools receive the dictated text as a command-line argument, so the
+    default ``str()`` of CalledProcessError/TimeoutExpired (which embeds
+    ``cmd``) would put the transcript in the log. Only the tool name, exit
+    status or timeout are kept; other exceptions are described by type.
+    """
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        cmd = error.cmd
+        first = cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd
+        tool = os.path.basename(str(first)) if first else "command"
+        if isinstance(error, subprocess.TimeoutExpired):
+            return f"{tool} timed out after {error.timeout}s"
+        return f"{tool} exited with status {error.returncode}"
+    if isinstance(error, subprocess.SubprocessError):
+        return type(error).__name__
+    return f"{type(error).__name__}: {error}"
+
+
 class _PartiallyTyped(subprocess.CalledProcessError):
     """A chunked type call delivered a prefix of the text before failing.
 
@@ -1621,7 +1641,7 @@ class TextInjector:
                 FileNotFoundError,
             ) as e:
                 self._clipboard_tool_health[tool] = False
-                logger.warning(f"{tool} failed: {e}")
+                logger.warning("%s failed: %s", tool, _describe_process_error(e))
 
         logger.warning(
             "Clipboard copy failed. Install wl-copy (Wayland) or xclip/xsel "
@@ -1758,7 +1778,7 @@ class TextInjector:
         if self._abort_injections.is_set():
             return False
 
-        logger.info(f"Starting text injection: '{text}' (length: {len(text)})")
+        logger.info("Starting text injection (length: %d)", len(text))
         logger.debug(f"Environment: {self.environment}")
 
         # Get information about the current window/application
@@ -1766,7 +1786,7 @@ class TextInjector:
 
         # Note: No shell escaping needed - subprocess is called with list arguments,
         # which passes text directly without shell interpretation
-        logger.debug(f"Text to inject: '{text}'")
+        logger.debug("Text to inject: %r", text)
 
         # Re-check for available tools in Wayland fallback mode
         # This allows switching to ydotool if the daemon was started after initial detection
@@ -1842,7 +1862,9 @@ class TextInjector:
                         or "compositor does not support" in stderr_msg.lower()
                     )
                     logger.warning(
-                        f"Wayland tool failed: {e}. stderr: {stderr_msg}. Falling back to xdotool"
+                        "Wayland tool failed: %s. stderr: %s. Falling back to xdotool",
+                        _describe_process_error(e),
+                        stderr_msg,
                     )
                     if (
                         unsupported_wayland
@@ -1919,7 +1941,9 @@ class TextInjector:
             # only the untyped remainder or a manual paste duplicates it.
             # Reporting success would mark the whole transcription injected,
             # so "delete that" could erase text before the typed prefix.
-            logger.error(f"Text injection failed after a prefix was typed: {e}")
+            logger.error(
+                "Text injection failed after a prefix was typed: %s", _describe_process_error(e)
+            )
             self.last_typed_count = e.typed
             remaining = text[e.typed :]
             try:
@@ -1944,10 +1968,17 @@ class TextInjector:
             # manual paste duplicate the fragment already typed.  How much
             # arrived is unknowable, so the caller must not trust any count.
             self.last_typed_count = -1
-            logger.error(f"Text injection timed out, text may be partially typed: {e}")
+            logger.error(
+                "Text injection timed out, text may be partially typed: %s",
+                _describe_process_error(e),
+            )
             return False
         except Exception as e:
-            logger.error(f"Failed to inject text: {e}", exc_info=True)
+            if isinstance(e, subprocess.SubprocessError):
+                # A traceback would repeat the command line, which holds the text.
+                logger.error("Failed to inject text: %s", _describe_process_error(e))
+            else:
+                logger.error(f"Failed to inject text: {e}", exc_info=True)
 
             try:
                 if self._copy_to_clipboard(text):
@@ -2218,9 +2249,7 @@ class TextInjector:
                                 )
                                 typed += 1  # the '\n' the Return produced
 
-                    logger.info(
-                        f"Text injected using xdotool: '{text[:20]}...' ({len(text)} chars)"
-                    )
+                    logger.info("Text injected using xdotool (%d chars)", len(text))
                     break  # Successfully injected
                 except subprocess.CalledProcessError as chunk_error:
                     if retry < max_retries:
@@ -2884,7 +2913,7 @@ class TextInjector:
                 timeout=3,
                 env=host_env(env),
             )
-            logger.info(f"Text injected via clipboard paste: '{text[:20]}...' ({len(text)} chars)")
+            logger.info("Text injected via clipboard paste (%d chars)", len(text))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning(f"Paste simulation failed: {e}")
             # timeout=3 SIGKILLs the ydotool client. ydotoold keeps any keys it
@@ -3483,9 +3512,7 @@ class TextInjector:
                     e.returncode, e.cmd, output=e.output, stderr=e.stderr
                 ) from e
 
-        logger.info(
-            f"Text injected using {self.wayland_tool}: '{text[:20]}...' ({len(text)} chars)"
-        )
+        logger.info("Text injected using %s (%d chars)", self.wayland_tool, len(text))
 
     def _inject_keyboard_shortcut(self, shortcut: str) -> bool:
         """

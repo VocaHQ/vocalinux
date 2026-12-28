@@ -1240,9 +1240,11 @@ class VocalinuxEngine(IBusEngineBase):
             return True
 
         try:
-            logger.debug(f"Injecting text: {text[:50]}...")
+            # The engine process always logs at DEBUG to engine.stderr.log, so
+            # only the length is safe here.
+            logger.debug("Injecting %d chars", len(text))
             self.commit_text(IBus.Text.new_from_string(text))
-            logger.info(f"Text injected via IBus: '{text[:20]}...' ({len(text)} chars)")
+            logger.info("Text injected via IBus (%d chars)", len(text))
             return True
         except Exception as e:
             logger.error(f"Failed to inject text: {e}")
@@ -1672,7 +1674,7 @@ class IBusTextInjector:
             logger.debug("Empty text provided, skipping injection")
             return True
 
-        logger.info(f"Starting IBus text injection: '{text[:20]}...' (length: {len(text)})")
+        logger.info("Starting IBus text injection (length: %d)", len(text))
 
         restore_engine: Optional[str] = None
         # Capture before any engine switch. Switching to Vocalinux can override

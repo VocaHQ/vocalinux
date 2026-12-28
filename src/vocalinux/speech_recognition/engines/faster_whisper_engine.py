@@ -176,7 +176,8 @@ class FasterWhisperEngine:
             text = " ".join(text_parts).strip()
 
             if text:
-                logger.info(f"faster-whisper transcribed: '{text}'")
+                logger.info("faster-whisper transcribed %d chars", len(text))
+                logger.debug("faster-whisper transcript: %r", text)
             else:
                 logger.debug("faster-whisper returned empty transcription")
 
