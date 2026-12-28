@@ -29,6 +29,7 @@ import select
 import threading
 import time
 import weakref
+from contextlib import closing
 from typing import Any, Mapping, Optional, Sequence, TextIO, cast
 
 # Try to import evdev
@@ -1024,13 +1025,18 @@ class EvdevDeviceHub:
             # disconnect; let the monitor keep the device.
             events = []
 
-        for event in events:
+        for index, event in enumerate(events):
             if generation is not None and self._generation != generation:
                 # The generation advanced mid-read: this monitor's teardown
                 # is done or in flight, so drop the rest of the buffer
                 # rather than act on a newer generation's state.
                 return
-            self._dispatch_event(fd, device, event, engines, generation)
+            following = (
+                events[index + 1 :]
+                if fd in self._dropped_devices and event.type == ecodes.EV_SYN
+                else ()
+            )
+            self._dispatch_event(fd, device, event, engines, generation, following)
 
     def _dispatch_event(
         self,
@@ -1039,10 +1045,11 @@ class EvdevDeviceHub:
         event: InputEvent,
         engines: Sequence["EvdevKeyboardBackend"],
         generation: Optional[int] = None,
+        following: Sequence[InputEvent] = (),
     ) -> None:
         """Keep event handling atomic with pass-through changes."""
         with self._dispatch_lock:
-            self._dispatch_event_locked(fd, device, event, engines, generation)
+            self._dispatch_event_locked(fd, device, event, engines, generation, following)
 
     def _dispatch_event_locked(
         self,
@@ -1051,6 +1058,7 @@ class EvdevDeviceHub:
         event: InputEvent,
         engines: Sequence["EvdevKeyboardBackend"],
         generation: Optional[int] = None,
+        following: Sequence[InputEvent] = (),
     ) -> None:
         """Shortcut-check and forward one event (per-event body of dispatch)."""
         if event.type == ecodes.EV_SYN:
@@ -1062,7 +1070,7 @@ class EvdevDeviceHub:
                 if fd in self._dropped_devices:
                     # End of dropped sequence — clear stale state
                     self._dropped_devices.discard(fd)
-                    self._sync_modifiers(device)
+                    self._sync_modifiers(device, following)
                     for engine in engines:
                         engine._resync_ptt(device)
                     # Release keys the clone still thinks are held before
@@ -1273,12 +1281,25 @@ class EvdevDeviceHub:
         for engine in self._engine_snapshot(include_known=True):
             engine._drop_all_device_state()
 
-    def _sync_modifiers(self, device: InputDevice) -> None:
-        """Seed a new keyboard or recover the modifiers lost during a dropped burst."""
+    def _sync_modifiers(self, device: InputDevice, following: Sequence[InputEvent] = ()) -> None:
+        """Seed modifier state without flushing the reader's pending key events."""
         try:
-            self.held_modifiers[id(device)] = _MODIFIER_CODES.intersection(device.active_keys())
+            # EVIOCGKEY flushes EV_KEY on the queried client. A separate open
+            # has its own queue, unlike a duplicate of the reader descriptor.
+            with closing(InputDevice(device.path)) as snapshot:
+                held = _MODIFIER_CODES.intersection(snapshot.active_keys())
         except OSError:
             self.held_modifiers.pop(id(device), None)
+            return
+        # The snapshot already reflects the rest of this read. Undo those
+        # transitions so a later Ctrl press cannot turn an earlier Alt into a chord.
+        for event in reversed(following):
+            if event.type == ecodes.EV_KEY and event.code in _MODIFIER_CODES:
+                if event.value == 1:
+                    held.discard(event.code)
+                elif event.value == 0:
+                    held.add(event.code)
+        self.held_modifiers[id(device)] = held
 
     def _open_keyboard_device(self, device_path: str, generation: Optional[int] = None) -> bool:
         """Open a keyboard device if it is not already monitored.
@@ -2208,6 +2229,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     for dev_fd in list(self._withheld_modifier):
                         self._replay_withheld_modifiers(dev_fd)
                 return False
+            if event.value == 2 and event.code in self._forwarded_held.get(fd, set()):
+                return False
             if event.value == 1 and self._ptt_chord():
                 return False  # Forward both modifiers even when no third key follows.
             # Pure-modifier gesture: every event of the configured modifier
@@ -2336,9 +2359,11 @@ class EvdevKeyboardBackend(KeyboardBackend):
                 source = (id(device), code)
                 # Ctrl+Right Alt+L is a desktop shortcut, not a dictation hold.
                 # Pair the ignored press with its release even if Ctrl goes up first.
-                if value == 1 and self._ptt_chord():
-                    self._ptt_ignored.add(source)
-                    return
+                if value == 1:
+                    self._ptt_ignored.discard(source)
+                    if self._ptt_chord():
+                        self._ptt_ignored.add(source)
+                        return
                 if value == 0 and source in self._ptt_ignored:
                     self._ptt_ignored.discard(source)
                     return

@@ -969,7 +969,9 @@ class TestEvdevKeyboardBackendHotplug:
         new_device = MagicMock()
         new_device.fileno.return_value = 11
         new_device.name = "External Keyboard"
-        mock_input_device.return_value = new_device
+        new_device.path = "/dev/input/event1"
+        snapshot = MagicMock()
+        mock_input_device.side_effect = [new_device, snapshot]
         mock_find_devices.return_value = ["/dev/input/event0", "/dev/input/event1"]
 
         backend = EvdevKeyboardBackend()
@@ -981,7 +983,9 @@ class TestEvdevKeyboardBackendHotplug:
         added = backend._scan_for_new_devices()
 
         assert added == 1
-        mock_input_device.assert_called_once_with("/dev/input/event1")
+        assert mock_input_device.call_args_list == [call(new_device.path), call(new_device.path)]
+        snapshot.close.assert_called_once()
+        new_device.close.assert_not_called()
         assert new_device in backend.devices
         assert 11 in backend.device_fds
         assert "/dev/input/event1" in backend.device_paths
@@ -1058,7 +1062,9 @@ class TestEvdevKeyboardBackendHotplug:
         new_device = MagicMock()
         new_device.fileno.return_value = 12
         new_device.name = "External Keyboard"
-        mock_input_device.return_value = new_device
+        new_device.path = "/dev/input/event4"
+        snapshot = MagicMock()
+        mock_input_device.side_effect = [new_device, snapshot]
 
         backend = EvdevKeyboardBackend()
         backend.devices = [old_device]
@@ -1078,7 +1084,9 @@ class TestEvdevKeyboardBackendHotplug:
         reopened = backend._open_keyboard_device("/dev/input/event4")
 
         assert reopened is True
-        mock_input_device.assert_called_once_with("/dev/input/event4")
+        assert mock_input_device.call_args_list == [call(new_device.path), call(new_device.path)]
+        snapshot.close.assert_called_once()
+        new_device.close.assert_not_called()
         assert new_device in backend.devices
         assert backend._device_paths_by_fd[12] == "/dev/input/event4"
 
@@ -2186,7 +2194,11 @@ class TestEvdevGrabAndForwarding:
         def send(event: InputEvent) -> None:
             backend._hub._dispatch_event(10, device, event, (backend,))
 
-        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+        with (
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice") as probe,
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread,
+        ):
+            probe.return_value.active_keys = device.active_keys
             send(self._key_event(97))
             if 100 in held:
                 send(self._key_event(100))
@@ -2209,17 +2221,67 @@ class TestEvdevGrabAndForwarding:
             self._syn_event(),
             self._key_event(100),
         ]
-        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+        with (
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice") as probe,
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread,
+        ):
+            probe.return_value.active_keys = device.active_keys
             for event in events:
                 backend._hub._dispatch_event(10, device, event, (backend,))
             thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
+
+    @pytest.mark.parametrize("later_ctrl", [False, True])
+    def test_recovered_ptt_uses_buffered_press_order(self, later_ctrl: bool) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device = MagicMock()
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        events = [
+            self._key_event(97),
+            self._key_event(100),  # ignored chord, release lost
+            self._key_event(97, 0),
+            MagicMock(type=0, code=3),
+            self._syn_event(),
+            self._key_event(100),  # fresh hold
+        ]
+        if later_ctrl:
+            events.append(self._key_event(97))
+        device.read.return_value = events
+        device.active_keys.return_value = [100, 97] if later_ctrl else [100]
+        with (
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice") as probe,
+            patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread,
+        ):
+            probe.return_value.active_keys = device.active_keys
+            backend._hub._dispatch_events(10, device, (backend,))
+            backend._hub._dispatch_event(10, device, self._key_event(100, 0), (backend,))
+            assert thread.call_args_list == [
+                call(target=backend.key_press_callback, daemon=True),
+                call(target=backend.key_release_callback, daemon=True),
+            ]
+
+    def test_modifier_snapshot_preserves_the_readers_pending_events(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device, snapshot = MagicMock(), MagicMock()
+        pending = [self._key_event(100), self._key_event(100, 0)]
+        device.active_keys.side_effect = lambda: pending.clear() or []
+        snapshot.active_keys.return_value = [97]
+        with patch(
+            "vocalinux.ui.keyboard_backends.evdev_backend.InputDevice", return_value=snapshot
+        ):
+            backend._hub._sync_modifiers(device)
+        assert len(pending) == 2
+        assert backend._hub.held_modifiers[id(device)] == {97}
+        snapshot.close.assert_called_once()
 
     def test_ptt_modifier_only_chord_passes_through(self) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
         device, forwarder = MagicMock(), MagicMock()
         backend._forwarders = {10: forwarder}
         backend._forwarded_held = {10: set()}
-        events = [self._key_event(c, v) for c, v in [(54, 1), (100, 1), (100, 0), (54, 0)]]
+        events = [
+            self._key_event(c, v) for c, v in [(54, 1), (100, 1), (100, 2), (100, 0), (54, 0)]
+        ]
         for event in events:
             backend._hub._dispatch_event(10, device, event, (backend,))
         assert [c.args[0] for c in forwarder.write_event.call_args_list] == events
@@ -3607,7 +3669,7 @@ class TestSharedEvdevDeviceLayer:
             ),
             patch(
                 "vocalinux.ui.keyboard_backends.evdev_backend.InputDevice",
-                return_value=new_device,
+                side_effect=[new_device, MagicMock()],
             ),
             patch(
                 "vocalinux.ui.keyboard_backends.evdev_backend.UInput",
