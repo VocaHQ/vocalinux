@@ -92,6 +92,7 @@ def _controls_stub(switch_on: bool, supported: bool, english_only: bool = False)
         ("model_variant_row", "multilingual model"),
         ("language_row", "pick from the list"),
         ("simple_language_row", "pick from the list"),
+        ("follow_layout_row", "pick from the list"),
         ("simple_language_row", "follow keyboard layout"),
     ],
 )

@@ -2474,8 +2474,8 @@ class SettingsPage:
         self.icon_name = icon_name
         self.groups: list[Any] = []
         self.extras: list[Any] = []
-        self.sidebar_row = None
-        self.match_count_label = None
+        self.sidebar_row: Optional[Gtk.ListBoxRow] = None
+        self.match_count_label: Optional[Gtk.Label] = None
         self.update_badge_label = None
 
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -2935,7 +2935,7 @@ class SettingsDialog(AboutSectionMixin):
         self.get_content_area().pack_start(main_box, True, True, 0)
 
         # Search state: baseline visibility snapshot while a query is active.
-        self._search_baseline = None
+        self._search_baseline: Optional[dict[str, dict[Gtk.Widget, bool]]] = None
         self._search_previous_page = None
         self._search_previous_dictionary_pane = None
         # Marks dictionary pane switches made by the search filter itself so a
@@ -3258,7 +3258,7 @@ class SettingsDialog(AboutSectionMixin):
         if self._search_baseline is not None:
             self._search_previous_dictionary_pane = None
 
-    def _on_search_changed(self, entry, *, keep_page=False):
+    def _on_search_changed(self, entry: Gtk.SearchEntry, *, keep_page: bool = False) -> None:
         """Live-filter settings rows across all pages."""
         query = entry.get_text().strip()
 
@@ -3270,6 +3270,7 @@ class SettingsDialog(AboutSectionMixin):
             self._snapshot_search_baseline()
 
         baseline = self._search_baseline
+        assert baseline is not None
         current_page = self.settings_stack.get_visible_child_name() if keep_page else None
         match_page = None
         for page in self._pages:
@@ -3313,6 +3314,7 @@ class SettingsDialog(AboutSectionMixin):
                 finally:
                     self._search_pane_programmatic = False
 
+            assert page.match_count_label is not None and page.sidebar_row is not None
             if page_matches > 0:
                 if page.update_badge_label is not None:
                     page.update_badge_label.hide()
@@ -4924,7 +4926,15 @@ class SettingsDialog(AboutSectionMixin):
             title="Follow keyboard layout",
             subtitle="Dictate in the language of whichever layout you are typing in",
             widget=self.follow_layout_switch,
-            keywords=("keyboard", "layout", "follow", "bilingual", "language", "switch"),
+            keywords=(
+                "keyboard",
+                "layout",
+                "follow",
+                "bilingual",
+                "language",
+                "switch",
+                LANGUAGE_PICKER_HINT,
+            ),
         )
         self.follow_layout_row.set_tooltip_text(FOLLOW_LAYOUT_TOOLTIP)
         group.add_row(self.follow_layout_row)
