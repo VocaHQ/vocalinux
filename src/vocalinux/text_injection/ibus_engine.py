@@ -1240,7 +1240,9 @@ class VocalinuxEngine(IBusEngineBase):
             return True
 
         try:
-            logger.debug(f"Injecting text: {text[:50]}...")
+            # The engine process always logs at DEBUG to engine.stderr.log, so
+            # only the length is safe here.
+            logger.debug("Injecting %d chars", len(text))
             self.commit_text(IBus.Text.new_from_string(text))
             logger.info("Text injected via IBus (%d chars)", len(text))
             return True
