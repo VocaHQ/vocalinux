@@ -509,20 +509,25 @@ def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
         count = ctypes.c_uint(0)
         if nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
             return None
-        matches = []
+        named = []
         for index in range(count.value):
             handle = ctypes.c_void_p()
             if nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) != 0:
-                continue
+                # An unreadable device could be a second card with this name.
+                return None
             name = ctypes.create_string_buffer(96)
             if nvml.nvmlDeviceGetName(handle, name, ctypes.c_uint(96)) != 0:
-                continue
-            if name.value.decode("utf-8", errors="replace") != device_name:
-                continue
-            memory = _NvmlMemory()
-            if nvml.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(memory)) == 0:
-                matches.append((int(memory.free), int(memory.total)))
-        return matches[0] if len(matches) == 1 else None
+                return None
+            if name.value.decode("utf-8", errors="replace") == device_name:
+                named.append(handle)
+        # Identical cards cannot be told apart by name, so the memory of the
+        # selected one is unknown; never report one card's memory for another.
+        if len(named) != 1:
+            return None
+        memory = _NvmlMemory()
+        if nvml.nvmlDeviceGetMemoryInfo(named[0], ctypes.byref(memory)) != 0:
+            return None
+        return int(memory.free), int(memory.total)
     except AttributeError:
         return None
     finally:

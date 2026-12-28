@@ -160,6 +160,77 @@ def _write_ggml_model(
     return path
 
 
+class _FakeNvml:
+    """Minimal NVML stand-in: devices are (name, free, total, memory_status)."""
+
+    def __init__(self, devices: list[tuple[str, int, int, int]]) -> None:
+        self.devices = devices
+        self.memory_queries: list[int] = []
+
+    def nvmlInit_v2(self) -> int:
+        return 0
+
+    def nvmlShutdown(self) -> int:
+        return 0
+
+    def nvmlDeviceGetCount_v2(self, count_ref: Any) -> int:
+        count_ref._obj.value = len(self.devices)
+        return 0
+
+    def nvmlDeviceGetHandleByIndex_v2(self, index: int, handle_ref: Any) -> int:
+        handle_ref._obj.value = index + 1
+        return 0
+
+    def nvmlDeviceGetName(self, handle: Any, buffer: Any, _size: Any) -> int:
+        buffer.value = self.devices[handle.value - 1][0].encode()
+        return 0
+
+    def nvmlDeviceGetMemoryInfo(self, handle: Any, memory_ref: Any) -> int:
+        index = handle.value - 1
+        self.memory_queries.append(index)
+        _name, free, total, status = self.devices[index]
+        memory_ref._obj.free = free
+        memory_ref._obj.total = total
+        return status
+
+
+class TestNvmlFreeMemory(unittest.TestCase):
+    """CUDA memory comes from NVML, matched to the ggml device by name."""
+
+    def _query(self, devices: list[tuple[str, int, int, int]], name: str) -> Any:
+        fake = _FakeNvml(devices)
+        with patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=fake):
+            return _whispercpp_model_info._nvml_free_memory(name), fake
+
+    def test_reads_the_named_card(self) -> None:
+        memory, fake = self._query(
+            [("NVIDIA A", 100, 1000, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B"
+        )
+        self.assertEqual(memory, (700, 12000))
+        self.assertEqual(fake.memory_queries, [1])
+
+    def test_identical_cards_are_unknown(self) -> None:
+        memory, fake = self._query(
+            [("NVIDIA B", 100, 12000, 0), ("NVIDIA B", 9000, 12000, 0)], "NVIDIA B"
+        )
+        self.assertIsNone(memory)
+        self.assertEqual(fake.memory_queries, [])
+
+    def test_identical_cards_stay_unknown_when_one_read_fails(self) -> None:
+        memory, _fake = self._query(
+            [("NVIDIA B", 100, 12000, 999), ("NVIDIA B", 9000, 12000, 0)], "NVIDIA B"
+        )
+        self.assertIsNone(memory)
+
+    def test_failed_read_is_unknown(self) -> None:
+        memory, _fake = self._query([("NVIDIA B", 700, 12000, 999)], "NVIDIA B")
+        self.assertIsNone(memory)
+
+    def test_no_matching_name_is_unknown(self) -> None:
+        memory, _fake = self._query([("NVIDIA A", 700, 12000, 0)], "NVIDIA B")
+        self.assertIsNone(memory)
+
+
 class TestWhispercppGpuMemoryEstimate(unittest.TestCase):
     """The estimate must cover the weights plus whisper.cpp's state buffers."""
 
