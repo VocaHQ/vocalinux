@@ -166,6 +166,7 @@ class _FakeNvml:
     def __init__(self, devices: list[tuple[str, int, int, int]]) -> None:
         self.devices = devices
         self.memory_queries: list[int] = []
+        self.handle_status: dict[int, int] = {}
 
     def nvmlInit_v2(self) -> int:
         return 0
@@ -179,7 +180,7 @@ class _FakeNvml:
 
     def nvmlDeviceGetHandleByIndex_v2(self, index: int, handle_ref: Any) -> int:
         handle_ref._obj.value = index + 1
-        return 0
+        return self.handle_status.get(index, 0)
 
     def nvmlDeviceGetName(self, handle: Any, buffer: Any, _size: Any) -> int:
         buffer.value = self.devices[handle.value - 1][0].encode()
@@ -197,8 +198,14 @@ class _FakeNvml:
 class TestNvmlFreeMemory(unittest.TestCase):
     """CUDA memory comes from NVML, matched to the ggml device by name."""
 
-    def _query(self, devices: list[tuple[str, int, int, int]], name: str) -> Any:
+    def _query(
+        self,
+        devices: list[tuple[str, int, int, int]],
+        name: str,
+        handle_status: Optional[dict[int, int]] = None,
+    ) -> Any:
         fake = _FakeNvml(devices)
+        fake.handle_status = handle_status or {}
         with patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=fake):
             return _whispercpp_model_info._nvml_free_memory(name), fake
 
@@ -219,6 +226,20 @@ class TestNvmlFreeMemory(unittest.TestCase):
     def test_identical_cards_stay_unknown_when_one_read_fails(self) -> None:
         memory, _fake = self._query(
             [("NVIDIA B", 100, 12000, 999), ("NVIDIA B", 9000, 12000, 0)], "NVIDIA B"
+        )
+        self.assertIsNone(memory)
+
+    def test_restricted_gpu_is_skipped(self) -> None:
+        # NVML lists GPUs the user may not open (NVML_ERROR_NO_PERMISSION).
+        memory, fake = self._query(
+            [("NVIDIA A", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B", {0: 4}
+        )
+        self.assertEqual(memory, (700, 12000))
+        self.assertEqual(fake.memory_queries, [1])
+
+    def test_other_handle_errors_are_unknown(self) -> None:
+        memory, _fake = self._query(
+            [("NVIDIA A", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B", {0: 999}
         )
         self.assertIsNone(memory)
 

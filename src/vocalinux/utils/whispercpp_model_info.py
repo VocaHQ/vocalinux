@@ -479,6 +479,9 @@ def estimate_whispercpp_gpu_bytes(model_path: str) -> int:
     return needed + _WHISPERCPP_GPU_FIXED_OVERHEAD + _WHISPERCPP_GPU_HEADROOM
 
 
+_NVML_ERROR_NO_PERMISSION = 4
+
+
 def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
     """Free/total memory of the one NVIDIA GPU named ``device_name``, via NVML.
 
@@ -512,8 +515,12 @@ def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
         named = []
         for index in range(count.value):
             handle = ctypes.c_void_p()
-            if nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle)) != 0:
-                # An unreadable device could be a second card with this name.
+            status = nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle))
+            if status == _NVML_ERROR_NO_PERMISSION:
+                # A device this user may not open is not one CUDA can use here.
+                continue
+            if status != 0:
+                # Any other unreadable device could be a second card with this name.
                 return None
             name = ctypes.create_string_buffer(96)
             if nvml.nvmlDeviceGetName(handle, name, ctypes.c_uint(96)) != 0:
