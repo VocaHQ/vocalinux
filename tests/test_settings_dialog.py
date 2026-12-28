@@ -1029,7 +1029,7 @@ class TestSettingsSearch(unittest.TestCase):
     def test_unused_island_follows_nested_group_during_search(self):
         """The Unused downloads expander header must not leak next to unrelated hits."""
         source = self._settings_source()
-        search_body = source.split("def _on_search_changed(self, entry)")[1].split("def ")[0]
+        search_body = source.split("def _on_search_changed(self, entry")[1].split("def ")[0]
         self.assertIn("self.unused_island.set_visible", search_body)
         self.assertIn("self.unused_models_group.get_visible()", search_body)
         snapshot_body = source.split("def _snapshot_search_baseline")[1].split("def ")[0]

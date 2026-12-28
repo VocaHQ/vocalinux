@@ -89,6 +89,9 @@ def _controls_stub(switch_on: bool, supported: bool, english_only: bool = False)
     [
         ("language_row", "follow keyboard layout"),
         ("model_variant_row", "memory use"),
+        ("model_variant_row", "multilingual model"),
+        ("language_row", "pick from the list"),
+        ("simple_language_row", "pick from the list"),
         ("simple_language_row", "follow keyboard layout"),
     ],
 )
@@ -129,6 +132,28 @@ def test_layout_hints_keep_search_matches(
         assert row_type.matches_query(getattr(dialog, name), query)
         assert row_type.matches_query(dialog.simple_language_row, "advanced") is active
     assert dialog._on_search_changed.call_count == 2
+
+
+def test_layout_toggle_keeps_the_current_matching_page(dialog_class: type[Any]) -> None:
+    dialog = _controls_stub(switch_on=True, supported=True)
+    dialog._follow_layout_active = False
+    dialog._search_baseline = {"groups": {}, "rows": {}}
+    dialog.search_entry.get_text.return_value = "language"
+    dialog.settings_stack.get_visible_child_name.return_value = "model"
+    dialog._pages = []
+    for name, title in (("dictation", "Language Shortcuts"), ("model", "Language")):
+        group = Mock(title=title, description="", keywords=(), rows=[Mock()])
+        page = Mock(groups=[group], extras=[], update_badge_label=None)
+        page.name = name
+        dialog._pages.append(page)
+    dialog._on_search_changed.side_effect = lambda *a, **kw: dialog_class._on_search_changed(
+        dialog, *a, **kw
+    )
+    dialog_class._sync_follow_layout_controls(dialog)
+    dialog.settings_stack.set_visible_child_name.assert_called_once_with("model")
+
+    dialog._on_search_changed(dialog.search_entry)
+    dialog.settings_stack.set_visible_child_name.assert_called_with("dictation")
 
 
 def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any]) -> None:

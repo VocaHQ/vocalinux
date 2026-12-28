@@ -3258,7 +3258,7 @@ class SettingsDialog(AboutSectionMixin):
         if self._search_baseline is not None:
             self._search_previous_dictionary_pane = None
 
-    def _on_search_changed(self, entry):
+    def _on_search_changed(self, entry, *, keep_page=False):
         """Live-filter settings rows across all pages."""
         query = entry.get_text().strip()
 
@@ -3270,7 +3270,8 @@ class SettingsDialog(AboutSectionMixin):
             self._snapshot_search_baseline()
 
         baseline = self._search_baseline
-        first_match_page = None
+        current_page = self.settings_stack.get_visible_child_name() if keep_page else None
+        match_page = None
         for page in self._pages:
             page_matches = 0
             for group in page.groups:
@@ -3318,8 +3319,8 @@ class SettingsDialog(AboutSectionMixin):
                 page.match_count_label.set_text(str(page_matches))
                 page.match_count_label.show()
                 page.sidebar_row.set_sensitive(True)
-                if first_match_page is None:
-                    first_match_page = page
+                if match_page is None or page.name == current_page:
+                    match_page = page
             else:
                 if page.update_badge_label is not None:
                     page.update_badge_label.hide()
@@ -3332,10 +3333,10 @@ class SettingsDialog(AboutSectionMixin):
         if self.unused_island is not None and hasattr(self, "unused_models_group"):
             self.unused_island.set_visible(self.unused_models_group.get_visible())
 
-        if first_match_page is not None:
-            self.sidebar_listbox.select_row(first_match_page.sidebar_row)
+        if match_page is not None:
+            self.sidebar_listbox.select_row(match_page.sidebar_row)
             self._scroll_sidebar_selection_into_view()
-            self.settings_stack.set_visible_child_name(first_match_page.name)
+            self.settings_stack.set_visible_child_name(match_page.name)
         else:
             self.sidebar_listbox.unselect_all()
             self.search_empty_label.set_text(f"No settings match \u201c{query}\u201d.")
@@ -4771,7 +4772,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Main language",
             subtitle=LANGUAGE_PICKER_HINT,
             widget=self.simple_language_combo,
-            keywords=("language", "speak", "Follow keyboard layout"),
+            keywords=("language", "speak", LANGUAGE_PICKER_HINT, "Follow keyboard layout"),
         )
         self.simple_group.add_row(self.simple_language_row)
 
@@ -4889,7 +4890,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Specialization",
             subtitle=SPECIALIZATION_HINT,
             widget=self.model_variant_combo,
-            keywords=(SPECIALIZATION_HINT, "Follow keyboard layout"),
+            keywords=(SPECIALIZATION_HINT, FOLLOW_MODEL_HINT),
         )
         self.model_variant_row.set_tooltip_text(MODEL_SPECIALIZATION_TOOLTIP)
         group.add_row(self.model_variant_row)
@@ -4908,7 +4909,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Language",
             subtitle=LANGUAGE_PICKER_HINT,
             widget=self.language_combo,
-            keywords=("Follow keyboard layout",),
+            keywords=(LANGUAGE_PICKER_HINT, "Follow keyboard layout"),
         )
         self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
         group.add_row(self.language_row)
@@ -8641,7 +8642,7 @@ class SettingsDialog(AboutSectionMixin):
         self.language_row.set_tooltip_text(tooltip)
         self.model_variant_row.set_subtitle(FOLLOW_MODEL_HINT if active else SPECIALIZATION_HINT)
         if changed and self._search_baseline is not None:
-            self._on_search_changed(self.search_entry)
+            self._on_search_changed(self.search_entry, keep_page=True)
         self._update_follow_layout_poll(active)
 
     def _update_follow_layout_poll(self, active: bool) -> None:
