@@ -7,8 +7,12 @@ Transcript content belongs at DEBUG; INFO may carry the length only.
 
 import ast
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from vocalinux.text_injection.text_injector import DesktopEnvironment, TextInjector
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "vocalinux"
 
@@ -115,7 +119,7 @@ def test_process_errors_are_described_without_their_arguments() -> None:
     assert _describe_process_error(ValueError("bad")) == "ValueError: bad"
 
 
-def _bare_injector(environment):
+def _bare_injector(environment: "DesktopEnvironment") -> "TextInjector":
     import threading
     from unittest.mock import MagicMock
 
@@ -136,7 +140,9 @@ def _bare_injector(environment):
 
 @pytest.mark.parametrize("wayland", [False, True])
 @pytest.mark.parametrize("kind", ["failed", "timeout", "partial"])
-def test_injection_failure_logs_do_not_contain_the_text(caplog, wayland, kind) -> None:
+def test_injection_failure_logs_do_not_contain_the_text(
+    caplog: pytest.LogCaptureFixture, wayland: bool, kind: str
+) -> None:
     import logging
     import subprocess
     from unittest.mock import patch
