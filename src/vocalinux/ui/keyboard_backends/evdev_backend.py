@@ -823,6 +823,7 @@ class EvdevDeviceHub:
     def _init_device_state(self) -> None:
         """(Re)initialize every container describing opened devices."""
         self.devices: list[InputDevice] = []
+        self.held_modifiers: dict[int, set[int]] = {}
         self.device_fds: list[int] = []
         self.device_paths: set[str] = set()
         self.running = False
@@ -1061,8 +1062,9 @@ class EvdevDeviceHub:
                 if fd in self._dropped_devices:
                     # End of dropped sequence — clear stale state
                     self._dropped_devices.discard(fd)
+                    self._sync_modifiers(device)
                     for engine in engines:
-                        engine._forget_modifier_keys(device)
+                        engine._resync_ptt(device)
                     # Release keys the clone still thinks are held before
                     # the SYN_REPORT reaches it, atomically.
                     self._resync_clone_key_state(fd, device, engines, generation)
@@ -1085,6 +1087,12 @@ class EvdevDeviceHub:
                 self._forward_event(fd, event, generation)
             return
         if event.type == ecodes.EV_KEY:
+            if event.code in _MODIFIER_CODES:
+                held = self.held_modifiers.setdefault(id(device), set())
+                if event.value == 1:
+                    held.add(event.code)
+                elif event.value == 0:
+                    held.discard(event.code)
             # Every key event updates each engine's shortcut state (combo
             # modifiers must be tracked AND forwarded); only the
             # forwarding decision differs.
@@ -1237,6 +1245,7 @@ class EvdevDeviceHub:
             devices = list(self.devices)
             forwarders = list(self._forwarders.values())
             self.devices = []
+            self.held_modifiers.clear()
             self.device_fds = []
             self.device_paths = set()
             self._dropped_devices = set()
@@ -1263,6 +1272,13 @@ class EvdevDeviceHub:
                 logger.debug(f"Ignoring clone close failure during cleanup: {e}")
         for engine in self._engine_snapshot(include_known=True):
             engine._drop_all_device_state()
+
+    def _sync_modifiers(self, device: InputDevice) -> None:
+        """Seed a new keyboard or recover the modifiers lost during a dropped burst."""
+        try:
+            self.held_modifiers[id(device)] = _MODIFIER_CODES.intersection(device.active_keys())
+        except OSError:
+            self.held_modifiers.pop(id(device), None)
 
     def _open_keyboard_device(self, device_path: str, generation: Optional[int] = None) -> bool:
         """Open a keyboard device if it is not already monitored.
@@ -1394,6 +1410,9 @@ class EvdevDeviceHub:
                         )
                 return False
 
+            if forwarder is None:
+                # Grabbed devices start clear and replay post-grab events in order.
+                self._sync_modifiers(device)
             self.devices.append(device)
             self.device_fds.append(fd)
             self.device_paths.add(device_path)
@@ -1605,6 +1624,7 @@ class EvdevDeviceHub:
         with self._devices_lock:
             try:
                 self.devices.remove(device)
+                self.held_modifiers.pop(id(device), None)
             except ValueError:
                 pass
             try:
@@ -1819,7 +1839,6 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self.last_key_press_time: float = 0.0
         self.double_tap_threshold = 0.3  # seconds
         self.key_pressed_devices: set[int] = set()
-        self._ptt_modifiers: set[tuple[int, int]] = set()
         self._ptt_ignored: set[tuple[int, int]] = set()
 
         # Combo (modifier+key) state. Populated by _resolve_combo_targets().
@@ -1966,15 +1985,24 @@ class EvdevKeyboardBackend(KeyboardBackend):
             held = set()
         self._release_lost_gesture_keys(device, held)
 
-    def _forget_modifier_keys(self, device: InputDevice) -> None:
+    def _ptt_chord(self) -> bool:
+        if self._mode != "push_to_talk" or self.hold_or_double_tap_active:
+            return False
+        targets = self._get_target_key_codes()
+        return any(held - targets for held in self._hub.held_modifiers.values())
+
+    def _resync_ptt(self, device: InputDevice) -> None:
         device_id = id(device)
         self.key_pressed_devices.discard(device_id)
-        self._ptt_modifiers = {key for key in self._ptt_modifiers if key[0] != device_id}
-        self._ptt_ignored = {key for key in self._ptt_ignored if key[0] != device_id}
+        held = self._hub.held_modifiers.get(device_id, set())
+        self._ptt_ignored = {
+            key for key in self._ptt_ignored if key[0] != device_id or key[1] in held
+        }
 
     def _drop_device_state(self, fd: int, device: InputDevice) -> None:
         """Forget shortcut bookkeeping tied to a removed device's fd."""
-        self._forget_modifier_keys(device)
+        self._hub.held_modifiers.pop(id(device), None)
+        self._resync_ptt(device)
         # A disconnect can swallow a release mid-hold. Only this device's keys
         # count: unplugging another keyboard must not end a hands-free session.
         self._release_lost_gesture_keys(device, set())
@@ -1988,7 +2016,6 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
     def _drop_all_device_state(self) -> None:
         """Forget every fd-scoped shortcut pairing (shared layer teardown)."""
-        self._ptt_modifiers.clear()
         self._ptt_ignored.clear()
         self._withheld_modifier = {}
         self._combo_swallowed = set()
@@ -2089,7 +2116,6 @@ class EvdevKeyboardBackend(KeyboardBackend):
         # Refresh combo targets and drop any stale per-engine fd state.
         self._resolve_combo_targets()
         self.key_pressed_devices = set()
-        self._ptt_modifiers.clear()
         self._ptt_ignored.clear()
         self._withheld_modifier = {}
 
@@ -2182,6 +2208,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     for dev_fd in list(self._withheld_modifier):
                         self._replay_withheld_modifiers(dev_fd)
                 return False
+            if event.value == 1 and self._ptt_chord():
+                return False  # Forward both modifiers even when no third key follows.
             # Pure-modifier gesture: every event of the configured modifier
             # side(s) is consumed. RightAlt doubles as AltGr on many layouts,
             # so a press is withheld rather than dropped outright — a later
@@ -2304,26 +2332,17 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
             target_codes = self._get_target_key_codes()
 
-            if self._mode == "push_to_talk" and not self.hold_or_double_tap_active:
+            if code in target_codes:
                 source = (id(device), code)
-                if code not in target_codes:
-                    if code in _MODIFIER_CODES:
-                        if value == 1:
-                            self._ptt_modifiers.add(source)
-                        elif value == 0:
-                            self._ptt_modifiers.discard(source)
-                    return
                 # Ctrl+Right Alt+L is a desktop shortcut, not a dictation hold.
                 # Pair the ignored press with its release even if Ctrl goes up first.
-                if value == 1 and self._ptt_modifiers:
+                if value == 1 and self._ptt_chord():
                     self._ptt_ignored.add(source)
                     return
                 if value == 0 and source in self._ptt_ignored:
                     self._ptt_ignored.discard(source)
                     return
 
-            # Check if this is our target modifier key
-            if code in target_codes:
                 device_id = id(device)
                 # Hold-or-double-tap uses its own backend-independent detector.
                 # (device, code) identifies the physical key so auto-repeat and

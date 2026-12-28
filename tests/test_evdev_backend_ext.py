@@ -1938,7 +1938,7 @@ class TestEvdevGrabAndForwarding:
         forwarder = MagicMock()
         mock_uinput.return_value = forwarder
 
-        backend = EvdevKeyboardBackend()
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
 
         assert backend._open_keyboard_device("/dev/input/event0") is True
         device.grab.assert_not_called()
@@ -1946,6 +1946,10 @@ class TestEvdevGrabAndForwarding:
         forwarder.close.assert_called_once()
         assert backend._forwarders == {}
         assert device in backend.devices
+        backend.register_press_callback(Mock())
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._hub._dispatch_event(10, device, self._key_event(100), (backend,))
+            thread.assert_not_called()
 
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.UInput")
     @patch("vocalinux.ui.keyboard_backends.evdev_backend.InputDevice")
@@ -2162,14 +2166,74 @@ class TestEvdevGrabAndForwarding:
         backend.register_press_callback(Mock())
         backend.register_release_callback(Mock())
         with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
-            backend._handle_key_event(self._key_event(29), first)
-            backend._handle_key_event(self._key_event(100), second)
+            backend._hub._dispatch_event(10, first, self._key_event(29), (backend,))
+            backend._hub._dispatch_event(11, second, self._key_event(100), (backend,))
             backend._drop_device_state(10, first)
-            backend._handle_key_event(self._key_event(100, 0), second)
+            backend._hub._dispatch_event(11, second, self._key_event(100, 0), (backend,))
             thread.assert_not_called()
-            backend._handle_key_event(self._key_event(100), second)
-            backend._handle_key_event(self._key_event(100, 0), second)
+            backend._hub._dispatch_event(11, second, self._key_event(100), (backend,))
+            backend._hub._dispatch_event(11, second, self._key_event(100, 0), (backend,))
             assert thread.call_count == 2
+
+    @pytest.mark.parametrize("held", [[97], [100]])
+    def test_ptt_resync_keeps_modifier_or_ignored_release(self, held: list[int]) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device = MagicMock()
+        device.active_keys.return_value = held
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+
+        def send(event: InputEvent) -> None:
+            backend._hub._dispatch_event(10, device, event, (backend,))
+
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            send(self._key_event(97))
+            if 100 in held:
+                send(self._key_event(100))
+                send(self._key_event(97, 0))
+            send(MagicMock(type=0, code=3))  # SYN_DROPPED
+            send(self._syn_event())
+            if 100 not in held:
+                send(self._key_event(100))
+            send(self._key_event(100, 0))
+            thread.assert_not_called()
+
+    def test_ptt_failed_resync_does_not_leave_ctrl_stuck(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device = MagicMock()
+        device.active_keys.side_effect = OSError("device unavailable")
+        backend.register_press_callback(Mock())
+        events = [
+            self._key_event(97),
+            MagicMock(type=0, code=3),
+            self._syn_event(),
+            self._key_event(100),
+        ]
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            for event in events:
+                backend._hub._dispatch_event(10, device, event, (backend,))
+            thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
+
+    def test_ptt_modifier_only_chord_passes_through(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device, forwarder = MagicMock(), MagicMock()
+        backend._forwarders = {10: forwarder}
+        backend._forwarded_held = {10: set()}
+        events = [self._key_event(c, v) for c, v in [(54, 1), (100, 1), (100, 0), (54, 0)]]
+        for event in events:
+            backend._hub._dispatch_event(10, device, event, (backend,))
+        assert [c.args[0] for c in forwarder.write_event.call_args_list] == events
+
+    def test_ptt_rebinding_held_ctrl_does_not_block_next_hold(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        device = MagicMock()
+        backend.register_press_callback(Mock())
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._hub._dispatch_event(10, device, self._key_event(29), (backend,))
+            backend.set_shortcut("ctrl+ctrl")
+            backend._hub._dispatch_event(10, device, self._key_event(29, 0), (backend,))
+            backend._hub._dispatch_event(10, device, self._key_event(29), (backend,))
+            thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
 
     def test_event_is_shortcut_pure_modifier(self) -> None:
         """The configured modifier is consumed entirely; other keys are not."""
@@ -3317,6 +3381,13 @@ class TestSharedEvdevDeviceLayer:
     fire on Wayland.
     """
 
+    @pytest.fixture(autouse=True)
+    def fresh_hub(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Synthetic devices may end a test with modifiers still held.
+        monkeypatch.setattr(
+            "vocalinux.ui.keyboard_backends.evdev_backend._shared_hub", EvdevDeviceHub()
+        )
+
     def _key_event(self, code: int, value: int = 1) -> MagicMock:
         return MagicMock(type=ecodes.EV_KEY, code=code, value=value)
 
@@ -3415,14 +3486,24 @@ class TestSharedEvdevDeviceLayer:
         ralt_press = self._key_event(100, 1)
         ralt_release = self._key_event(100, 0)
         device = MagicMock()
-        device.read.return_value = [ctrl_press, f_press, a_press, ralt_press, ralt_release]
+        ctrl_release = self._key_event(29, 0)
+        device.read.return_value = [
+            ctrl_press,
+            f_press,
+            a_press,
+            ralt_press,
+            ralt_release,
+            ctrl_release,
+            self._key_event(100, 1),
+            self._key_event(100, 0),
+        ]
 
         hub._dispatch_events(fd, device)
 
-        # f is consumed by the combo engine while ctrl is held, both right-alt
-        # events by the pure-modifier engine; unrelated keys still pass through.
+        # Ctrl+F consumes F. Ctrl+Right Alt passes through as a chord, but
+        # the standalone Right Alt after Ctrl goes up is still consumed.
         forwarded = [call.args[0] for call in forwarder.write_event.call_args_list]
-        assert forwarded == [ctrl_press, a_press]
+        assert forwarded == [ctrl_press, a_press, ralt_press, ralt_release, ctrl_release]
 
     def test_unregister_shuts_down_only_when_last_engine_leaves(self) -> None:
         """The shared layer stays up until its last listener stops."""
