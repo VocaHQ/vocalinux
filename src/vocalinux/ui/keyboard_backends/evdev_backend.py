@@ -1146,17 +1146,16 @@ class EvdevDeviceHub:
                     # Use select to wait for events on any device
                     with self._devices_lock:
                         device_fds = list(self.device_fds)
+                        readable = [fd for fd in device_fds if fd in self._pending_events]
 
                     if not device_fds:
                         time.sleep(1.0)
                         continue
 
-                    readable, _, _ = select.select(device_fds, [], [], 1.0)  # 1 second timeout
-                    # Events drained past the grab at open time count as
-                    # pending input even when nothing sits on the fd.
-                    for pending_fd in self._pending_events:
-                        if pending_fd not in readable:
-                            readable.append(pending_fd)
+                    # Startup input has already left the kernel queue. Apply it
+                    # before waiting or dispatching newer input on another keyboard.
+                    if not readable:
+                        readable, _, _ = select.select(device_fds, [], [], 1.0)
 
                     for fd in readable:
                         if self._generation != generation:

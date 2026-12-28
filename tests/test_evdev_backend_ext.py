@@ -1185,6 +1185,32 @@ class TestEvdevKeyboardBackendHotplug:
         ):
             backend._monitor_devices()
 
+    def test_monitor_processes_startup_input_before_waiting_for_other_devices(self) -> None:
+        backend = EvdevKeyboardBackend()
+        first, second = MagicMock(), MagicMock()
+        first.fileno.return_value = 10
+        second.fileno.return_value = 11
+        backend.devices = [first, second]
+        backend.device_fds = [10, 11]
+        backend._pending_events[10] = [MagicMock(type=1, code=97, value=1)]
+        order = []
+
+        def read_first() -> list[InputEvent]:
+            order.append(10)
+            backend.running = False
+            return []
+
+        first.read.side_effect = read_first
+        second.read.side_effect = lambda: order.append(11) or []
+        backend.running = True
+        with patch(
+            "vocalinux.ui.keyboard_backends.evdev_backend.select.select",
+            return_value=([11], [], []),
+        ) as wait:
+            backend._monitor_devices()
+        assert order[0] == 10
+        wait.assert_not_called()
+
     def test_monitor_handles_syn_dropped_recovery(self):
         """Test SYN_DROPPED state is cleared on the following SYN_REPORT."""
         backend = EvdevKeyboardBackend()
