@@ -1976,7 +1976,7 @@ class TestEvdevGrabAndForwarding:
         device = MagicMock()
         device.fileno.return_value = 10
         device.active_keys.return_value = []
-        device.read_one.side_effect = [press, None]
+        device.read_one.side_effect = [press, None, None]
         device.capabilities.return_value = _keyboard_only_capabilities()
         mock_input_device.return_value = device
         forwarder = MagicMock()
@@ -2015,7 +2015,7 @@ class TestEvdevGrabAndForwarding:
         device.active_keys.return_value = []
         device.capabilities.return_value = _keyboard_only_capabilities()
         # The pre-grab drain comes up empty; the straddle drain sees both.
-        device.read_one.side_effect = [None, press, release, None]
+        device.read_one.side_effect = [None, press, release, None, None]
         mock_input_device.return_value = device
         forwarder = MagicMock()
         mock_uinput.return_value = forwarder
@@ -2050,7 +2050,7 @@ class TestEvdevGrabAndForwarding:
         device.fileno.return_value = 10
         device.active_keys.return_value = []
         device.capabilities.return_value = _keyboard_only_capabilities()
-        device.read_one.side_effect = [None, stale_press, held_press, None]
+        device.read_one.side_effect = [None, stale_press, held_press, None, None]
         mock_input_device.return_value = device
         forwarder = MagicMock()
         mock_uinput.return_value = forwarder
@@ -2259,6 +2259,53 @@ class TestEvdevGrabAndForwarding:
                 call(target=backend.key_press_callback, daemon=True),
                 call(target=backend.key_release_callback, daemon=True),
             ]
+
+    def test_ungrabbed_startup_rewinds_queued_ctrl_release(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.register_press_callback(Mock())
+        device, snapshot = MagicMock(), MagicMock()
+        device.fileno.return_value = 10
+        device.path = "/dev/input/event10"
+        events = [self._key_event(100), self._key_event(97, 0)]
+        device.read_one.side_effect = lambda: events.pop(0) if events else None
+        device.read.side_effect = lambda: iter(events)
+        snapshot.active_keys.return_value = [100]
+        module = "vocalinux.ui.keyboard_backends.evdev_backend"
+        with (
+            patch(f"{module}.InputDevice", side_effect=[device, snapshot]),
+            patch(f"{module}._is_virtual_keyboard", return_value=True),
+            patch(f"{module}.threading.Thread") as thread,
+        ):
+            assert backend._hub._open_keyboard_device(device.path)
+            backend._hub._dispatch_events(10, device, (backend,))
+            thread.assert_not_called()
+            assert backend._hub.held_modifiers[id(device)] == {100}
+
+    def test_failed_snapshot_keeps_ignored_release_on_its_keyboard(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        first, second = MagicMock(), MagicMock()
+        first.path = "/dev/input/event10"
+        module = "vocalinux.ui.keyboard_backends.evdev_backend"
+        with (
+            patch(f"{module}.InputDevice", side_effect=OSError("too many open files")),
+            patch(f"{module}.threading.Thread") as thread,
+            patch(f"{module}.logger") as log,
+        ):
+            for event in (
+                self._key_event(97),
+                self._key_event(100),
+                self._key_event(97, 0),
+                MagicMock(type=0, code=3),
+                self._syn_event(),
+            ):
+                backend._hub._dispatch_event(10, first, event, (backend,))
+            backend._hub._dispatch_event(11, second, self._key_event(100), (backend,))
+            backend._hub._dispatch_event(10, first, self._key_event(100, 0), (backend,))
+            thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
+            assert first.path in str(log.warning.call_args)
+            assert "too many open files" in str(log.warning.call_args)
 
     def test_modifier_snapshot_preserves_the_readers_pending_events(self) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")

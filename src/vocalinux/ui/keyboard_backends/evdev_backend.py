@@ -1070,9 +1070,9 @@ class EvdevDeviceHub:
                 if fd in self._dropped_devices:
                     # End of dropped sequence — clear stale state
                     self._dropped_devices.discard(fd)
-                    self._sync_modifiers(device, following)
+                    synced = self._sync_modifiers(device, following)
                     for engine in engines:
-                        engine._resync_ptt(device)
+                        engine._resync_ptt(device, synced)
                     # Release keys the clone still thinks are held before
                     # the SYN_REPORT reaches it, atomically.
                     self._resync_clone_key_state(fd, device, engines, generation)
@@ -1281,16 +1281,29 @@ class EvdevDeviceHub:
         for engine in self._engine_snapshot(include_known=True):
             engine._drop_all_device_state()
 
-    def _sync_modifiers(self, device: InputDevice, following: Sequence[InputEvent] = ()) -> None:
+    def _sync_modifiers(
+        self,
+        device: InputDevice,
+        following: Sequence[InputEvent] = (),
+        *,
+        startup: Optional[list[InputEvent]] = None,
+    ) -> bool:
         """Seed modifier state without flushing the reader's pending key events."""
         try:
             # EVIOCGKEY flushes EV_KEY on the queried client. A separate open
             # has its own queue, unlike a duplicate of the reader descriptor.
             with closing(InputDevice(device.path)) as snapshot:
                 held = _MODIFIER_CODES.intersection(snapshot.active_keys())
-        except OSError:
+        except OSError as exc:
+            logger.warning(f"Cannot read modifiers on {device.path}: {exc}")
+            # Lose stale modifiers but keep ignored presses paired with their releases.
             self.held_modifiers.pop(id(device), None)
-            return
+            return False
+        if startup is not None:
+            # The ungrabbed reader may already have queued a Ctrl release
+            # before the snapshot. Replay that queue from its initial state.
+            startup.extend(_drain_queued_events(device))
+            following = startup
         # The snapshot already reflects the rest of this read. Undo those
         # transitions so a later Ctrl press cannot turn an earlier Alt into a chord.
         for event in reversed(following):
@@ -1300,6 +1313,7 @@ class EvdevDeviceHub:
                 elif event.value == 0:
                     held.add(event.code)
         self.held_modifiers[id(device)] = held
+        return True
 
     def _open_keyboard_device(self, device_path: str, generation: Optional[int] = None) -> bool:
         """Open a keyboard device if it is not already monitored.
@@ -1433,7 +1447,7 @@ class EvdevDeviceHub:
 
             if forwarder is None:
                 # Grabbed devices start clear and replay post-grab events in order.
-                self._sync_modifiers(device)
+                self._sync_modifiers(device, startup=post_grab_events)
             self.devices.append(device)
             self.device_fds.append(fd)
             self.device_paths.add(device_path)
@@ -1447,9 +1461,8 @@ class EvdevDeviceHub:
                     self._clone_paths.add(clone_path)
                 self._forwarded_held[fd] = set()
             if post_grab_events:
-                # Drained events that arrived after the grab reached only
-                # this fd; dispatch replays them before the next read so
-                # engines (and the clone) see the input in kernel order.
+                # Replay startup events before the next read so engines
+                # and any clone see the input in kernel order.
                 self._pending_events[fd] = post_grab_events
 
         logger.debug(
@@ -2012,9 +2025,11 @@ class EvdevKeyboardBackend(KeyboardBackend):
         targets = self._get_target_key_codes()
         return any(held - targets for held in self._hub.held_modifiers.values())
 
-    def _resync_ptt(self, device: InputDevice) -> None:
+    def _resync_ptt(self, device: InputDevice, synced: bool = True) -> None:
         device_id = id(device)
         self.key_pressed_devices.discard(device_id)
+        if not synced:
+            return
         held = self._hub.held_modifiers.get(device_id, set())
         self._ptt_ignored = {
             key for key in self._ptt_ignored if key[0] != device_id or key[1] in held
