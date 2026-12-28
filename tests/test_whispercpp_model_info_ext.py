@@ -122,14 +122,20 @@ class TestGgmlGpuDeviceMemory(unittest.TestCase):
         self.assertIsNone(_run_ggml_memory_probe(self.REGISTRY, 0, {1: (4096, 4096)}))
 
     def test_cuda_reads_nvml_and_never_queries_ggml(self) -> None:
-        registry = [("CUDA0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1)]
+        registry = [
+            ("CUDA0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+            ("CUDA1", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+            ("Vulkan0", "NVIDIA RTX 4000 Ada Generation Laptop GPU", 1),
+        ]
         library = _fake_ggml_library(registry)
         with patch.object(
             _whispercpp_model_info, "_nvml_free_memory", return_value=(700, 12000)
         ) as nvml:
             memory = _run_ggml_memory_probe(registry, 0, library=library)
         self.assertEqual(memory, (700, 12000))
-        nvml.assert_called_once_with("NVIDIA RTX 4000 Ada Generation Laptop GPU")
+        nvml.assert_called_once_with(
+            "NVIDIA RTX 4000 Ada Generation Laptop GPU", cuda_devices_named=2
+        )
         library.ggml_backend_dev_memory.assert_not_called()
 
     def test_cuda_without_nvml_is_unknown(self) -> None:
@@ -203,11 +209,19 @@ class TestNvmlFreeMemory(unittest.TestCase):
         devices: list[tuple[str, int, int, int]],
         name: str,
         handle_status: Optional[dict[int, int]] = None,
+        cuda_devices_named: int = 1,
+        environ: Optional[dict[str, str]] = None,
     ) -> Any:
         fake = _FakeNvml(devices)
         fake.handle_status = handle_status or {}
-        with patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=fake):
-            return _whispercpp_model_info._nvml_free_memory(name), fake
+        with (
+            patch.object(_whispercpp_model_info.ctypes, "CDLL", return_value=fake),
+            patch.dict(_whispercpp_model_info.os.environ, environ or {}, clear=True),
+        ):
+            memory = _whispercpp_model_info._nvml_free_memory(
+                name, cuda_devices_named=cuda_devices_named
+            )
+            return memory, fake
 
     def test_reads_the_named_card(self) -> None:
         memory, fake = self._query(
@@ -229,13 +243,34 @@ class TestNvmlFreeMemory(unittest.TestCase):
         )
         self.assertIsNone(memory)
 
-    def test_restricted_gpu_is_skipped(self) -> None:
+    def test_restricted_gpu_is_skipped_when_cuda_sees_one_such_card(self) -> None:
         # NVML lists GPUs the user may not open (NVML_ERROR_NO_PERMISSION).
         memory, fake = self._query(
             [("NVIDIA A", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)], "NVIDIA B", {0: 4}
         )
         self.assertEqual(memory, (700, 12000))
         self.assertEqual(fake.memory_queries, [1])
+
+    def test_restricted_gpu_may_be_the_selected_card(self) -> None:
+        # CUDA sees two cards with this name but NVML can read only one.
+        memory, fake = self._query(
+            [("NVIDIA B", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)],
+            "NVIDIA B",
+            {0: 4},
+            cuda_devices_named=2,
+        )
+        self.assertIsNone(memory)
+        self.assertEqual(fake.memory_queries, [])
+
+    def test_restricted_gpu_with_cuda_visible_devices_is_unknown(self) -> None:
+        # CUDA_VISIBLE_DEVICES can hide the readable card from CUDA.
+        memory, _fake = self._query(
+            [("NVIDIA B", 0, 0, 0), ("NVIDIA B", 700, 12000, 0)],
+            "NVIDIA B",
+            {0: 4},
+            environ={"CUDA_VISIBLE_DEVICES": "0"},
+        )
+        self.assertIsNone(memory)
 
     def test_other_handle_errors_are_unknown(self) -> None:
         memory, _fake = self._query(

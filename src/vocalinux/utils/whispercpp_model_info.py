@@ -482,7 +482,7 @@ def estimate_whispercpp_gpu_bytes(model_path: str) -> int:
 _NVML_ERROR_NO_PERMISSION = 4
 
 
-def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
+def _nvml_free_memory(device_name: str, cuda_devices_named: int = 1) -> Optional[tuple[int, int]]:
     """Free/total memory of the one NVIDIA GPU named ``device_name``, via NVML.
 
     ggml's CUDA memory query calls cudaMemGetInfo under CUDA_CHECK, which
@@ -490,6 +490,12 @@ def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
     exactly when this check matters. NVML reads the driver's numbers without
     creating a context. Returns None unless exactly one NVML device matches,
     because CUDA and NVML can enumerate devices in different orders.
+
+    NVML can deny a device (NVML_ERROR_NO_PERMISSION) that CUDA may still be
+    able to use, so a denied device could be the selected card. It is only
+    ruled out when ggml sees ``cuda_devices_named == 1`` CUDA device with this
+    name, NVML can read exactly one, and CUDA_VISIBLE_DEVICES does not hide
+    devices from CUDA; otherwise the memory is unknown.
     """
     try:
         nvml = ctypes.CDLL("libnvidia-ml.so.1")
@@ -513,11 +519,12 @@ def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
         if nvml.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0:
             return None
         named = []
+        denied = 0
         for index in range(count.value):
             handle = ctypes.c_void_p()
             status = nvml.nvmlDeviceGetHandleByIndex_v2(index, ctypes.byref(handle))
             if status == _NVML_ERROR_NO_PERMISSION:
-                # A device this user may not open is not one CUDA can use here.
+                denied += 1
                 continue
             if status != 0:
                 # Any other unreadable device could be a second card with this name.
@@ -530,6 +537,9 @@ def _nvml_free_memory(device_name: str) -> Optional[tuple[int, int]]:
         # Identical cards cannot be told apart by name, so the memory of the
         # selected one is unknown; never report one card's memory for another.
         if len(named) != 1:
+            return None
+        if denied and (cuda_devices_named != 1 or os.environ.get("CUDA_VISIBLE_DEVICES")):
+            # The denied device could be the card CUDA is using.
             return None
         memory = _NvmlMemory()
         if nvml.nvmlDeviceGetMemoryInfo(named[0], ctypes.byref(memory)) != 0:
@@ -565,7 +575,15 @@ def ggml_gpu_device_memory(device_index: int) -> Optional[tuple[int, int]]:
         )
         if backend_name.upper().startswith("CUDA"):
             description = library.ggml_backend_dev_description(device) or b""
-            return _nvml_free_memory(description.decode("utf-8", errors="replace"))
+            same_name = sum(
+                1
+                for _index, other in handles
+                if (library.ggml_backend_dev_name(other) or b"").upper().startswith(b"CUDA")
+                and (library.ggml_backend_dev_description(other) or b"") == description
+            )
+            return _nvml_free_memory(
+                description.decode("utf-8", errors="replace"), cuda_devices_named=same_name
+            )
 
         library.ggml_backend_dev_memory.argtypes = [
             ctypes.c_void_p,
