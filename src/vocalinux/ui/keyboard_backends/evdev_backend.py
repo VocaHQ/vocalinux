@@ -21,6 +21,7 @@ to each registered backend for its own consumption decision.
 """
 
 import errno
+import heapq
 import logging
 import os
 import platform
@@ -1114,6 +1115,36 @@ class EvdevDeviceHub:
         else:
             self._forward_event(fd, event, generation)
 
+    def _replay_startup(
+        self,
+        batches: dict[int, tuple[InputDevice, list[InputEvent]]],
+        engines: Sequence["EvdevKeyboardBackend"],
+        generation: int,
+    ) -> None:
+        # A different keyboard may still have an earlier modifier in its
+        # kernel queue. Merge by kernel time without reordering either stream.
+        streams = [
+            [(event.timestamp(), fd, index) for index, event in enumerate(events)]
+            for fd, (_, events) in batches.items()
+        ]
+        for _, fd, index in heapq.merge(*streams, key=lambda item: item[0]):
+            if self._generation != generation:
+                return
+            if fd not in batches:
+                continue
+            device, events = batches[fd]
+            event = events[index]
+            following = (
+                events[index + 1 :]
+                if fd in self._dropped_devices and event.type == ecodes.EV_SYN
+                else ()
+            )
+            try:
+                self._dispatch_event(fd, device, event, engines, generation, following)
+            except OSError:
+                del batches[fd]
+                self._remove_keyboard_device(fd, device, generation)
+
     def _monitor_devices(
         self,
         extra_engines: Sequence["EvdevKeyboardBackend"] = (),
@@ -1152,9 +1183,13 @@ class EvdevDeviceHub:
                         time.sleep(1.0)
                         continue
 
-                    # Startup input has already left the kernel queue. Apply it
-                    # before waiting or dispatching newer input on another keyboard.
-                    if not readable:
+                    # evdev reads are nonblocking. Only sample other keyboards
+                    # when replaying startup input, never wait for them.
+                    batches: dict[int, tuple[InputDevice, list[InputEvent]]] = {}
+                    replay = bool(readable) and len(device_fds) > 1
+                    if replay:
+                        readable.extend(fd for fd in device_fds if fd not in readable)
+                    elif not readable:
                         readable, _, _ = select.select(device_fds, [], [], 1.0)
 
                     for fd in readable:
@@ -1181,6 +1216,16 @@ class EvdevDeviceHub:
                             if device is None:
                                 continue
 
+                            if replay:
+                                events = self._pending_events.pop(fd, [])
+                                try:
+                                    events.extend(device.read())
+                                except BlockingIOError:
+                                    pass
+                                if events:
+                                    batches[fd] = (device, events)
+                                continue
+
                             # Read events from this device. On grabbed devices,
                             # everything no engine consumes is re-emitted on
                             # the paired uinput clone so apps keep typing.
@@ -1200,6 +1245,11 @@ class EvdevDeviceHub:
                             if device is not None:
                                 self._remove_keyboard_device(fd, device, generation)
                             continue
+
+                    if batches:
+                        self._replay_startup(
+                            batches, self._engine_snapshot(extra_engines), generation
+                        )
 
                 except (OSError, ValueError) as e:
                     if self.running:
