@@ -1141,7 +1141,8 @@ class EvdevDeviceHub:
             )
             try:
                 self._dispatch_event(fd, device, event, engines, generation, following)
-            except OSError:
+            except OSError as exc:
+                logger.warning("Startup replay failed on %s (fd=%s): %s", device.path, fd, exc)
                 del batches[fd]
                 self._remove_keyboard_device(fd, device, generation)
 
@@ -1186,6 +1187,7 @@ class EvdevDeviceHub:
                     # evdev reads are nonblocking. Only sample other keyboards
                     # when replaying startup input, never wait for them.
                     batches: dict[int, tuple[InputDevice, list[InputEvent]]] = {}
+                    disconnected: dict[int, InputDevice] = {}
                     replay = bool(readable) and len(device_fds) > 1
                     if replay:
                         readable.extend(fd for fd in device_fds if fd not in readable)
@@ -1219,10 +1221,25 @@ class EvdevDeviceHub:
                             if replay:
                                 events = self._pending_events.pop(fd, [])
                                 try:
-                                    events.extend(device.read())
+                                    # A modifier release can be in the next read.
+                                    # Bound the drain as for the initial grab.
+                                    while len(events) < 512:
+                                        chunk = list(device.read())
+                                        if not chunk:
+                                            break
+                                        events.extend(chunk)
                                 except BlockingIOError:
                                     pass
-                                if events:
+                                except OSError as exc:
+                                    logger.info(
+                                        "Startup read failed on %s (fd=%s): %s",
+                                        device.path,
+                                        fd,
+                                        exc,
+                                    )
+                                    # Forward buffered input before closing the clone.
+                                    disconnected[fd] = device
+                                if events or fd in disconnected:
                                     batches[fd] = (device, events)
                                 continue
 
@@ -1250,6 +1267,9 @@ class EvdevDeviceHub:
                         self._replay_startup(
                             batches, self._engine_snapshot(extra_engines), generation
                         )
+                        for fd, device in disconnected.items():
+                            if fd in batches:
+                                self._remove_keyboard_device(fd, device, generation)
 
                 except (OSError, ValueError) as e:
                     if self.running:

@@ -1211,9 +1211,17 @@ class TestEvdevKeyboardBackendHotplug:
         assert order[0] == 10
         wait.assert_not_called()
 
-    @pytest.mark.parametrize("ctrl_time, should_start", [(1.0, False), (3.0, True)])
+    @pytest.mark.parametrize(
+        "ctrl_time, released, unplugged, should_start",
+        [
+            (1.0, False, False, False),
+            (3.0, False, False, True),
+            (1.0, True, False, True),
+            (3.0, False, True, True),
+        ],
+    )
     def test_startup_chord_respects_other_keyboard_time(
-        self, ctrl_time: float, should_start: bool
+        self, ctrl_time: float, released: bool, unplugged: bool, should_start: bool
     ) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
         backend.register_press_callback(Mock())
@@ -1227,11 +1235,18 @@ class TestEvdevKeyboardBackendHotplug:
         alt.timestamp.return_value = 2.0
         ctrl.timestamp.return_value = ctrl_time
         backend._pending_events[10] = [alt]
-        first.read.side_effect = BlockingIOError
+        first.read.side_effect = (
+            OSError(errno.ENODEV, "unplugged") if unplugged else BlockingIOError
+        )
+        release = MagicMock(type=1, code=97, value=0)
+        release.timestamp.return_value = 1.5
+        batches = [[ctrl], [release]] if released else [[ctrl]]
 
         def read_ctrl() -> list[InputEvent]:
             backend.running = False
-            return [ctrl]
+            if not batches:
+                raise BlockingIOError
+            return batches.pop(0)
 
         second.read.side_effect = read_ctrl
         backend.running = True
@@ -1243,8 +1258,10 @@ class TestEvdevKeyboardBackendHotplug:
             backend._monitor_devices()
         assert thread.called is should_start
         assert backend._pending_events == {}
+        if unplugged:
+            first.close.assert_called_once()
 
-    def test_startup_disconnect_does_not_drop_other_keyboard(self) -> None:
+    def test_startup_disconnect_does_not_drop_other_keyboard(self, caplog) -> None:
         hub = EvdevDeviceHub()
         first, second = MagicMock(), MagicMock()
         early, middle, late = MagicMock(), MagicMock(), MagicMock()
@@ -1259,6 +1276,7 @@ class TestEvdevKeyboardBackendHotplug:
             hub._replay_startup(batches, (), hub._generation)
         remove.assert_called_once_with(10, first, hub._generation)
         assert [c.args[2] for c in dispatch.call_args_list] == [early, middle]
+        assert "fd=10" in caplog.text
 
     def test_monitor_handles_syn_dropped_recovery(self):
         """Test SYN_DROPPED state is cleared on the following SYN_REPORT."""
