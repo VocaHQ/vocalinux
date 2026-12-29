@@ -84,6 +84,115 @@ def _controls_stub(switch_on: bool, supported: bool, english_only: bool = False)
     return dialog
 
 
+@pytest.mark.parametrize(
+    "name, query",
+    [
+        ("language_row", "follow keyboard layout"),
+        ("model_variant_row", "memory use"),
+        ("model_variant_row", "multilingual model"),
+        ("language_row", "pick from the list"),
+        ("simple_language_row", "pick from the list"),
+        ("simple_language_row", "follow keyboard layout"),
+    ],
+)
+def test_layout_hints_keep_search_matches(
+    settings_dialog: Any, dialog_class: type[Any], name: str, query: str
+) -> None:
+    """The active search stays valid when only the displayed hint changes."""
+    dialog = _controls_stub(switch_on=False, supported=True)
+    dialog._get_recommended_whispercpp_model_for_language.return_value = ("small", "reason")
+    dialog._get_selected_whispercpp_model.return_value = "small"
+    dialog.config_manager.get.return_value = ""
+    row_type = settings_dialog.PreferenceRow
+
+    def make_row(title: str, subtitle: str = "", keywords: tuple = (), **kwargs: Any) -> Any:
+        row = MagicMock(title=title, subtitle=subtitle, keywords=keywords)
+        row.set_subtitle.side_effect = lambda text: row_type.set_subtitle(row, text)
+        return row
+
+    with (
+        patch.object(settings_dialog, "PreferenceRow", side_effect=make_row),
+        patch.object(settings_dialog, "PreferencesGroup"),
+        patch.object(settings_dialog, "SearchablePicker"),
+        patch.object(settings_dialog, "_style_combo"),
+        patch.object(settings_dialog.Gtk, "Box"),
+        patch.object(settings_dialog, "_combo_chrome"),
+        patch.object(settings_dialog, "_attach_language_combo_search"),
+        patch.object(settings_dialog, "_connect_picker_entry"),
+    ):
+        dialog_class._build_simple_model_section(dialog)
+        dialog_class._build_engine_section(dialog)
+
+    dialog.language_combo.get_active_id.return_value = "de"
+    dialog._search_baseline = {}
+    for active in (False, True, False):
+        dialog.follow_layout_switch.get_active.return_value = active
+        dialog_class._sync_follow_layout_controls(dialog)
+        dialog_class._sync_simple_from_advanced(dialog)
+        assert row_type.matches_query(getattr(dialog, name), query)
+        assert not row_type.matches_query(dialog.simple_language_row, "advanced")
+        assert row_type.matches_query(dialog.follow_layout_row, "engine settings") is active
+        assert row_type.matches_query(dialog.follow_layout_row, "pick from the list") is active
+    dialog._follow_layout_supported.return_value = False
+    dialog_class._sync_follow_layout_controls(dialog)
+    assert not row_type.matches_query(dialog.follow_layout_row, "pick from the list")
+    assert dialog._on_search_changed.call_count == 2
+
+
+def test_language_hint_does_not_capture_advanced_search(
+    settings_dialog: Any, dialog_class: type[Any]
+) -> None:
+    dialog = _controls_stub(switch_on=True, supported=True)
+    dialog._search_baseline = {"groups": {}, "rows": {}}
+    dialog.search_entry.get_text.return_value = "  ADVANCED "
+    dialog.settings_stack.get_visible_child_name.return_value = "model"
+    row = Mock(spec=settings_dialog.PreferenceRow, title="Language", keywords=())
+    row.subtitle = settings_dialog.SIMPLE_FOLLOW_HINT
+    row.set_visible = Mock()
+    row.matches_query.side_effect = lambda query: settings_dialog.PreferenceRow.matches_query(
+        row, query
+    )
+    dialog._pages = []
+    for name, title, group_title, item in (
+        ("model", "Speech Model", "Language", row),
+        ("advanced", "Advanced", "Advanced Access", Mock()),
+    ):
+        group = Mock(title=group_title, description="", keywords=(), rows=[item])
+        page = Mock(title=title, groups=[group], extras=[], update_badge_label=None)
+        page.name = name
+        dialog._pages.append(page)
+
+    dialog_class._on_search_changed(dialog, dialog.search_entry)
+    row.set_visible.assert_called_once_with(False)
+    dialog.settings_stack.set_visible_child_name.assert_called_once_with("advanced")
+
+    dialog.search_entry.get_text.return_value = "follow keyboard layout"
+    dialog_class._on_search_changed(dialog, dialog.search_entry)
+    dialog.settings_stack.set_visible_child_name.assert_called_with("model")
+
+
+def test_layout_toggle_keeps_the_current_matching_page(dialog_class: type[Any]) -> None:
+    dialog = _controls_stub(switch_on=True, supported=True)
+    dialog._follow_layout_active = False
+    dialog._search_baseline = {"groups": {}, "rows": {}}
+    dialog.search_entry.get_text.return_value = "language"
+    dialog.settings_stack.get_visible_child_name.return_value = "model"
+    dialog._pages = []
+    for name, title in (("dictation", "Language Shortcuts"), ("model", "Language")):
+        group = Mock(title=title, description="", keywords=(), rows=[Mock()])
+        page = Mock(groups=[group], extras=[], update_badge_label=None)
+        page.name = name
+        dialog._pages.append(page)
+    dialog._on_search_changed.side_effect = lambda *a, **kw: dialog_class._on_search_changed(
+        dialog, *a, **kw
+    )
+    dialog_class._sync_follow_layout_controls(dialog)
+    dialog.settings_stack.set_visible_child_name.assert_called_once_with("model")
+
+    dialog._on_search_changed(dialog.search_entry)
+    dialog.settings_stack.set_visible_child_name.assert_called_with("dictation")
+
+
 def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any]) -> None:
     """The picker still shows a language, but the mode owns it."""
     dialog = _controls_stub(switch_on=True, supported=True)
@@ -93,6 +202,18 @@ def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any
     assert dialog._follow_layout_active is True
     dialog.follow_layout_row.set_sensitive.assert_called_once_with(True)
     dialog.language_row.set_sensitive.assert_called_once_with(False)
+    dialog.simple_language_row.set_subtitle.assert_called_once_with(
+        "Expand the engine settings below and turn off Follow keyboard layout"
+    )
+    dialog.language_row.set_subtitle.assert_called_once_with(
+        "Turn off Follow keyboard layout to choose a language"
+    )
+    dialog.language_combo.set_tooltip_text.assert_called_once_with(
+        "Turn off Follow keyboard layout to choose a language"
+    )
+    dialog.model_variant_row.set_subtitle.assert_called_once_with(
+        "Follow keyboard layout needs a multilingual model"
+    )
 
 
 def test_leaving_the_mode_off_leaves_the_picker_usable(dialog_class: type[Any]) -> None:
@@ -102,6 +223,11 @@ def test_leaving_the_mode_off_leaves_the_picker_usable(dialog_class: type[Any]) 
 
     assert dialog._follow_layout_active is False
     dialog.language_row.set_sensitive.assert_called_once_with(True)
+    dialog.simple_language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
+    dialog.language_row.set_subtitle.assert_called_once_with("Search or pick from the list")
+    dialog.model_variant_row.set_subtitle.assert_called_once_with(
+        "Variant for language, speed, or memory use"
+    )
 
 
 def test_an_engine_that_cannot_follow_turns_the_mode_off(dialog_class: type[Any]) -> None:

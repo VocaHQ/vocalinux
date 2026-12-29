@@ -402,8 +402,8 @@ def test_follow_layout_shows_and_disables_the_resolved_simple_language(
     dialog.simple_language_combo.set_active_id.assert_called_once_with("de")
     dialog.simple_language_row.set_sensitive.assert_called_once_with(False)
     dialog.simple_language_row.set_tooltip_text.assert_called_once_with(
-        "Follows your keyboard layout. Turn off Follow keyboard layout "
-        "in Advanced to pick a language."
+        "On this Speech Model page, expand Advanced below and turn off "
+        "Follow keyboard layout to pick a language."
     )
 
 

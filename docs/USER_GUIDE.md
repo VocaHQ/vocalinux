@@ -116,8 +116,10 @@ If you work in more than one language and switch keyboard layouts to do it, turn
 on **Follow keyboard layout** instead. Vocalinux then reads your active layout at
 the start of every dictation and uses the matching language, so switching layout
 switches dictation language with it. The Language picker greys out while this is
-on and shows what your current layout resolves to; turning it off pins that
-language.
+on and shows what your current layout resolves to. To choose a language manually,
+turn off **Follow keyboard layout** in Advanced. The current language stays selected
+until you pick another. For whisper.cpp, choose a multilingual model under
+**Specialization** to use layout following.
 
 Available for whisper.cpp, Whisper, Faster Whisper, and Remote API. VOSK loads a
 separate model per language, so following a layout would mean a model reload on

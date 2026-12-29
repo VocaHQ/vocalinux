@@ -677,6 +677,13 @@ FOLLOW_LAYOUT_POLL_SECONDS = 2
 #: Default for ``_update_language_warning``: resolve the active layout itself.
 _RESOLVE_LAYOUT: Any = object()
 
+# Keep language and model terms searchable when layout following hides the manual hints.
+LANGUAGE_PICKER_HINT = "Search or pick from the list"
+FOLLOW_LAYOUT_KEYWORDS = ("keyboard", "layout", "follow", "bilingual", "language", "switch")
+SPECIALIZATION_HINT = "Variant for language, speed, or memory use"
+FOLLOW_LANGUAGE_HINT = "Turn off Follow keyboard layout to choose a language"
+SIMPLE_FOLLOW_HINT = "Expand the engine settings below and turn off Follow keyboard layout"
+FOLLOW_MODEL_HINT = "Follow keyboard layout needs a multilingual model"
 LANGUAGE_TOOLTIP = (
     "Choose the language you dictate in. Search the list. Picking a language "
     "other than English switches off an English-only model."
@@ -2468,8 +2475,8 @@ class SettingsPage:
         self.icon_name = icon_name
         self.groups: list[Any] = []
         self.extras: list[Any] = []
-        self.sidebar_row = None
-        self.match_count_label = None
+        self.sidebar_row: Optional[Gtk.ListBoxRow] = None
+        self.match_count_label: Optional[Gtk.Label] = None
         self.update_badge_label = None
 
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -2929,7 +2936,7 @@ class SettingsDialog(AboutSectionMixin):
         self.get_content_area().pack_start(main_box, True, True, 0)
 
         # Search state: baseline visibility snapshot while a query is active.
-        self._search_baseline = None
+        self._search_baseline: Optional[dict[str, dict[Gtk.Widget, bool]]] = None
         self._search_previous_page = None
         self._search_previous_dictionary_pane = None
         # Marks dictionary pane switches made by the search filter itself so a
@@ -3252,7 +3259,7 @@ class SettingsDialog(AboutSectionMixin):
         if self._search_baseline is not None:
             self._search_previous_dictionary_pane = None
 
-    def _on_search_changed(self, entry):
+    def _on_search_changed(self, entry: Gtk.SearchEntry, *, keep_page: bool = False) -> None:
         """Live-filter settings rows across all pages."""
         query = entry.get_text().strip()
 
@@ -3264,7 +3271,9 @@ class SettingsDialog(AboutSectionMixin):
             self._snapshot_search_baseline()
 
         baseline = self._search_baseline
-        first_match_page = None
+        assert baseline is not None
+        current_page = self.settings_stack.get_visible_child_name() if keep_page else None
+        match_page = None
         for page in self._pages:
             page_matches = 0
             for group in page.groups:
@@ -3306,14 +3315,15 @@ class SettingsDialog(AboutSectionMixin):
                 finally:
                     self._search_pane_programmatic = False
 
+            assert page.match_count_label is not None and page.sidebar_row is not None
             if page_matches > 0:
                 if page.update_badge_label is not None:
                     page.update_badge_label.hide()
                 page.match_count_label.set_text(str(page_matches))
                 page.match_count_label.show()
                 page.sidebar_row.set_sensitive(True)
-                if first_match_page is None:
-                    first_match_page = page
+                if match_page is None or page.name == current_page:
+                    match_page = page
             else:
                 if page.update_badge_label is not None:
                     page.update_badge_label.hide()
@@ -3326,10 +3336,10 @@ class SettingsDialog(AboutSectionMixin):
         if self.unused_island is not None and hasattr(self, "unused_models_group"):
             self.unused_island.set_visible(self.unused_models_group.get_visible())
 
-        if first_match_page is not None:
-            self.sidebar_listbox.select_row(first_match_page.sidebar_row)
+        if match_page is not None:
+            self.sidebar_listbox.select_row(match_page.sidebar_row)
             self._scroll_sidebar_selection_into_view()
-            self.settings_stack.set_visible_child_name(first_match_page.name)
+            self.settings_stack.set_visible_child_name(match_page.name)
         else:
             self.sidebar_listbox.unselect_all()
             self.search_empty_label.set_text(f"No settings match \u201c{query}\u201d.")
@@ -4763,9 +4773,9 @@ class SettingsDialog(AboutSectionMixin):
         )
         self.simple_language_row = PreferenceRow(
             title="Main language",
-            subtitle="Search or pick from the list",
+            subtitle=LANGUAGE_PICKER_HINT,
             widget=self.simple_language_combo,
-            keywords=("language", "speak"),
+            keywords=("language", "speak", LANGUAGE_PICKER_HINT, "Follow keyboard layout"),
         )
         self.simple_group.add_row(self.simple_language_row)
 
@@ -4881,8 +4891,9 @@ class SettingsDialog(AboutSectionMixin):
         _combo_chrome(self.model_variant_combo, MODEL_SPECIALIZATION_TOOLTIP)
         self.model_variant_row = PreferenceRow(
             title="Specialization",
-            subtitle="Variant for language, speed, or memory use",
+            subtitle=SPECIALIZATION_HINT,
             widget=self.model_variant_combo,
+            keywords=(SPECIALIZATION_HINT, FOLLOW_MODEL_HINT),
         )
         self.model_variant_row.set_tooltip_text(MODEL_SPECIALIZATION_TOOLTIP)
         group.add_row(self.model_variant_row)
@@ -4899,8 +4910,9 @@ class SettingsDialog(AboutSectionMixin):
         )
         self.language_row = PreferenceRow(
             title="Language",
-            subtitle="Search or pick from the list",
+            subtitle=LANGUAGE_PICKER_HINT,
             widget=self.language_combo,
+            keywords=(LANGUAGE_PICKER_HINT, "Follow keyboard layout"),
         )
         self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
         group.add_row(self.language_row)
@@ -4915,7 +4927,7 @@ class SettingsDialog(AboutSectionMixin):
             title="Follow keyboard layout",
             subtitle="Dictate in the language of whichever layout you are typing in",
             widget=self.follow_layout_switch,
-            keywords=("keyboard", "layout", "follow", "bilingual", "language", "switch"),
+            keywords=FOLLOW_LAYOUT_KEYWORDS,
         )
         self.follow_layout_row.set_tooltip_text(FOLLOW_LAYOUT_TOOLTIP)
         group.add_row(self.follow_layout_row)
@@ -7870,8 +7882,6 @@ class SettingsDialog(AboutSectionMixin):
         """Refresh model picker hover guidance for the current selection."""
         self.model_combo.set_tooltip_text(MODEL_SIZE_TOOLTIP)
         self.model_row.set_tooltip_text(MODEL_SIZE_TOOLTIP)
-        self.language_combo.set_tooltip_text(LANGUAGE_TOOLTIP)
-        self.language_row.set_tooltip_text(LANGUAGE_TOOLTIP)
 
         if self._get_selected_engine() == "whisper_cpp":
             specialization_tooltip = _model_specialization_tooltip(
@@ -8619,12 +8629,29 @@ class SettingsDialog(AboutSectionMixin):
             with _suppressed(self, "_processing_language_change"):
                 self.follow_layout_switch.set_active(False)
 
-        self._follow_layout_active = bool(self.follow_layout_switch.get_active()) and supported
-        active = self._follow_layout_active
+        active = bool(self.follow_layout_switch.get_active()) and supported
+        changed = active != _is_following_layout(self)
+        self._follow_layout_active = active
+        # A picker search only needs the switch when it can unlock the picker.
+        self.follow_layout_row.keywords = (
+            (*FOLLOW_LAYOUT_KEYWORDS, LANGUAGE_PICKER_HINT, SIMPLE_FOLLOW_HINT)
+            if active
+            else FOLLOW_LAYOUT_KEYWORDS
+        )
         # The picker still shows a language while the mode drives it -- the one
         # the layout resolves to right now -- so it reads as a live readout
         # rather than going blank, and turning the mode off pins what is shown.
         self.language_row.set_sensitive(not active)
+        self.simple_language_row.set_subtitle(
+            SIMPLE_FOLLOW_HINT if active else LANGUAGE_PICKER_HINT
+        )
+        self.language_row.set_subtitle(FOLLOW_LANGUAGE_HINT if active else LANGUAGE_PICKER_HINT)
+        tooltip = FOLLOW_LANGUAGE_HINT if active else LANGUAGE_TOOLTIP
+        self.language_combo.set_tooltip_text(tooltip)
+        self.language_row.set_tooltip_text(tooltip)
+        self.model_variant_row.set_subtitle(FOLLOW_MODEL_HINT if active else SPECIALIZATION_HINT)
+        if changed and self._search_baseline is not None:
+            self._on_search_changed(self.search_entry, keep_page=True)
         self._update_follow_layout_poll(active)
 
     def _update_follow_layout_poll(self, active: bool) -> None:
@@ -8794,8 +8821,8 @@ class SettingsDialog(AboutSectionMixin):
                     self.simple_language_combo.clear_active("Detected each time")
                 self.simple_language_row.set_sensitive(False)
                 self.simple_language_row.set_tooltip_text(
-                    "Follows your keyboard layout. Turn off Follow keyboard layout "
-                    "in Advanced to pick a language."
+                    "On this Speech Model page, expand Advanced below and turn off "
+                    "Follow keyboard layout to pick a language."
                 )
                 recommended, _ = self._get_recommended_whispercpp_model_for_language()
                 current = self._get_selected_whispercpp_model()
