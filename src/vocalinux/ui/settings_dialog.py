@@ -3322,7 +3322,13 @@ class SettingsDialog(AboutSectionMixin):
                 page.match_count_label.set_text(str(page_matches))
                 page.match_count_label.show()
                 page.sidebar_row.set_sensitive(True)
-                if match_page is None or page.name == current_page:
+                # A hint can mention another page by name. Prefer that page
+                # on a fresh search, but keep the user's place on a refresh.
+                if (
+                    match_page is None
+                    or page.name == current_page
+                    or (not keep_page and page.title.casefold() == query.casefold())
+                ):
                     match_page = page
             else:
                 if page.update_badge_label is not None:

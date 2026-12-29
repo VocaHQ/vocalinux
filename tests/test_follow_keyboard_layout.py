@@ -138,6 +138,37 @@ def test_layout_hints_keep_search_matches(
     assert dialog._on_search_changed.call_count == 2
 
 
+def test_advanced_search_prefers_page_over_language_hint(
+    settings_dialog: Any, dialog_class: type[Any]
+) -> None:
+    dialog = _controls_stub(switch_on=True, supported=True)
+    dialog._search_baseline = {"groups": {}, "rows": {}}
+    dialog.search_entry.get_text.return_value = "  ADVANCED "
+    dialog.settings_stack.get_visible_child_name.return_value = "model"
+    row = Mock(spec=settings_dialog.PreferenceRow, title="Language", keywords=())
+    row.subtitle = settings_dialog.SIMPLE_FOLLOW_HINT
+    row.set_visible = Mock()
+    row.matches_query.side_effect = lambda query: settings_dialog.PreferenceRow.matches_query(
+        row, query
+    )
+    dialog._pages = []
+    for name, title, group_title, item in (
+        ("model", "Speech Model", "Language", row),
+        ("advanced", "Advanced", "Advanced Access", Mock()),
+    ):
+        group = Mock(title=group_title, description="", keywords=(), rows=[item])
+        page = Mock(title=title, groups=[group], extras=[], update_badge_label=None)
+        page.name = name
+        dialog._pages.append(page)
+
+    dialog_class._on_search_changed(dialog, dialog.search_entry)
+    row.set_visible.assert_called_once_with(True)
+    dialog.settings_stack.set_visible_child_name.assert_called_once_with("advanced")
+
+    dialog_class._on_search_changed(dialog, dialog.search_entry, keep_page=True)
+    dialog.settings_stack.set_visible_child_name.assert_called_with("model")
+
+
 def test_layout_toggle_keeps_the_current_matching_page(dialog_class: type[Any]) -> None:
     dialog = _controls_stub(switch_on=True, supported=True)
     dialog._follow_layout_active = False
