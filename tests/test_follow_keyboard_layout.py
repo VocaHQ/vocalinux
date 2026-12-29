@@ -131,6 +131,7 @@ def test_layout_hints_keep_search_matches(
         dialog_class._sync_simple_from_advanced(dialog)
         assert row_type.matches_query(getattr(dialog, name), query)
         assert not row_type.matches_query(dialog.simple_language_row, "advanced")
+        assert row_type.matches_query(dialog.follow_layout_row, "engine settings") is active
         assert row_type.matches_query(dialog.follow_layout_row, "pick from the list") is active
     dialog._follow_layout_supported.return_value = False
     dialog_class._sync_follow_layout_controls(dialog)

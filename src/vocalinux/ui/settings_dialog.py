@@ -8634,7 +8634,9 @@ class SettingsDialog(AboutSectionMixin):
         self._follow_layout_active = active
         # A picker search only needs the switch when it can unlock the picker.
         self.follow_layout_row.keywords = (
-            (*FOLLOW_LAYOUT_KEYWORDS, LANGUAGE_PICKER_HINT) if active else FOLLOW_LAYOUT_KEYWORDS
+            (*FOLLOW_LAYOUT_KEYWORDS, LANGUAGE_PICKER_HINT, SIMPLE_FOLLOW_HINT)
+            if active
+            else FOLLOW_LAYOUT_KEYWORDS
         )
         # The picker still shows a language while the mode drives it -- the one
         # the layout resolves to right now -- so it reads as a live readout
