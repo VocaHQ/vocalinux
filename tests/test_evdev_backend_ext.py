@@ -1225,6 +1225,7 @@ class TestEvdevKeyboardBackendHotplug:
     ) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
         backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
         first, second = MagicMock(), MagicMock()
         first.fileno.return_value = 10
         second.fileno.return_value = 11
@@ -1260,8 +1261,47 @@ class TestEvdevKeyboardBackendHotplug:
         assert backend._pending_events == {}
         if unplugged:
             first.close.assert_called_once()
+            assert thread.call_args_list == [
+                call(target=backend.key_press_callback, daemon=True),
+                call(target=backend.key_release_callback, daemon=True),
+            ]
 
-    def test_startup_disconnect_does_not_drop_other_keyboard(self, caplog) -> None:
+    @pytest.mark.parametrize(
+        "shortcut, codes", [("right_alt+right_alt", [100]), ("ctrl+f", [29, 33])]
+    )
+    def test_empty_disconnect_precedes_other_keyboard_hold(
+        self, shortcut: str, codes: list[int]
+    ) -> None:
+        backend = EvdevKeyboardBackend(shortcut=shortcut, mode="push_to_talk")
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        first, second = MagicMock(), MagicMock()
+        first.fileno.return_value = 10
+        second.fileno.return_value = 11
+        backend.devices = [first, second]
+        backend.device_fds = [10, 11]
+        backend._hub.held_modifiers[id(second)] = {97}
+        backend._pending_events[10] = [MagicMock(type=1, code=c, value=1) for c in codes]
+        first.read.side_effect = BlockingIOError
+
+        def unplug() -> list[InputEvent]:
+            backend.running = False
+            raise OSError(errno.ENODEV, "unplugged")
+
+        second.read.side_effect = unplug
+        backend.running = True
+        module = "vocalinux.ui.keyboard_backends.evdev_backend"
+        with (
+            patch(f"{module}.select.select", return_value=([11], [], [])),
+            patch(f"{module}.threading.Thread") as thread,
+        ):
+            backend._monitor_devices()
+        second.close.assert_called_once()
+        thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
+
+    def test_startup_disconnect_does_not_drop_other_keyboard(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         hub = EvdevDeviceHub()
         first, second = MagicMock(), MagicMock()
         early, middle, late = MagicMock(), MagicMock(), MagicMock()
@@ -2260,6 +2300,19 @@ class TestEvdevGrabAndForwarding:
                 call(target=backend.key_press_callback, daemon=True),
                 call(target=backend.key_release_callback, daemon=True),
             ]
+
+    def test_disconnect_releases_only_the_last_push_to_talk_key(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.register_release_callback(Mock())
+        first, second = MagicMock(), MagicMock()
+        backend._hub._dispatch_event(10, first, self._key_event(100), (backend,))
+        backend._hub._dispatch_event(11, second, self._key_event(100), (backend,))
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._drop_device_state(10, first)
+            thread.assert_not_called()
+            backend._drop_device_state(11, second)
+            backend._drop_device_state(11, second)
+            thread.assert_called_once_with(target=backend.key_release_callback, daemon=True)
 
     def test_push_to_talk_forgets_unplugged_modifier(self) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
