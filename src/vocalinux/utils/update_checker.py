@@ -323,10 +323,11 @@ def format_release_notes(body: str) -> str:
     if not body:
         return "No release notes were published for this version."
 
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    text = body.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
     text = re.sub(r"<img\b[^>]*>", "", text, flags=re.IGNORECASE)
     text = re.sub(r"</?details[^>]*>", "", text, flags=re.IGNORECASE)
     text = re.sub(r"</?summary[^>]*>", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"^>\s?", "", text, flags=re.MULTILINE)
     # Keep fenced and inline code contents (install commands, names) but drop
     # the fences and backticks. Contents are held aside so the emphasis rules
     # below cannot eat their underscores or asterisks.
@@ -337,16 +338,20 @@ def format_release_notes(body: str) -> str:
         return f"\x00{len(code) - 1}\x00"
 
     text = re.sub(r"```[^\n]*\n(.*?)```", _hold, text, flags=re.DOTALL)
-    text = re.sub(r"`([^`]+)`", _hold, text)
+    text = re.sub(r"`([^`\x00]+)`", _hold, text)
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
     text = re.sub(r"^#{1,6}\s*", "", text, flags=re.MULTILINE)
-    text = re.sub(r"^>\s?", "", text, flags=re.MULTILINE)
-    # Emphasis must hug its text and stay on one line; "_" also needs a
-    # non-word character outside it, so x86_64 and "* " bullets are kept.
-    text = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"\1", text)
-    text = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"\1", text)
-    text = re.sub(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])", r"\1", text)
-    text = re.sub(r"(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)", r"\1", text)
+    # Emphasis must hug its text and stay in one paragraph or list item; "_"
+    # also needs a non-word character outside it, so x86_64 and "* " bullets
+    # are kept. The length cap keeps unpaired markers cheap.
+    char = r"(?:[^\n]|\n(?!\s*(?:\n|[-*+]\s)))"
+    text = re.sub(rf"\*\*(?=\S)({char}{{1,1000}}?)(?<=\S)\*\*", r"\1", text)
+    text = re.sub(rf"(?<!\w)__(?=\S)({char}{{1,1000}}?)(?<=\S)__(?!\w)", r"\1", text)
+    # Innermost pair first, so nested "*one *two* three*" loses every marker.
+    star = re.compile(rf"(?<![*\w])\*(?=[^\s*])((?:(?!\*){char}){{1,1000}}?)(?<=\S)\*(?![*\w])")
+    while star.search(text):
+        text = star.sub(r"\1", text)
+    text = re.sub(rf"(?<!\w)_(?=[^\s_])({char}{{1,1000}}?)(?<=[^\s_])_(?!\w)", r"\1", text)
     text = re.sub(r"\x00(\d+)\x00", lambda m: code[int(m.group(1))], text)
     # Flatten markdown tables into "Area: Description" lines.
     text = re.sub(r"^\|[-:| ]+\|\s*$", "", text, flags=re.MULTILINE)

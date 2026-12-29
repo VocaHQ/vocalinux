@@ -167,6 +167,30 @@ class TestFormatReleaseNotes:
         notes = format_release_notes(body)
         assert notes == "Fixed _state_lock race and now x86_64 works"
 
+    def test_strips_emphasis_wrapped_over_two_lines(self):
+        body = "The **new\nfeatures** and _more\nfixes_ and *a\nb*."
+        assert format_release_notes(body) == "The new\nfeatures and more\nfixes and a\nb."
+
+    def test_does_not_pair_asterisks_across_paragraphs_or_bullets(self):
+        body = "Set *args\n\nand kwargs*\n\n* uses *a\n* uses b*"
+        assert format_release_notes(body) == body
+
+    def test_strips_nested_emphasis(self):
+        assert format_release_notes("*one *two* three*") == "one two three"
+        assert format_release_notes("**one *two* three**") == "one two three"
+        assert format_release_notes("*one **two** three*") == "one two three"
+
+    def test_stray_backtick_does_not_hide_a_code_block(self):
+        body = "A stray ` here.\n\n```bash\nsudo apt install vocalinux\n```\n\nThen `run_it`."
+        notes = format_release_notes(body)
+        assert "sudo apt install vocalinux" in notes
+        assert "run_it" in notes
+        assert "\x00" not in notes
+
+    def test_quoted_code_block_drops_the_quote_marks(self):
+        body = "> ```bash\n> echo one\n> echo two\n> ```"
+        assert format_release_notes(body) == "echo one\necho two"
+
     def test_headings_quotes_tables_and_links_unchanged(self):
         body = (
             "# Title\n> quoted\n| Area | Desc |\n|---|---|\n| UI | **new** thing |\n"
