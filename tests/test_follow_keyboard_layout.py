@@ -130,7 +130,7 @@ def test_layout_hints_keep_search_matches(
         dialog_class._sync_follow_layout_controls(dialog)
         dialog_class._sync_simple_from_advanced(dialog)
         assert row_type.matches_query(getattr(dialog, name), query)
-        assert row_type.matches_query(dialog.simple_language_row, "advanced") is active
+        assert not row_type.matches_query(dialog.simple_language_row, "advanced")
         assert row_type.matches_query(dialog.follow_layout_row, "pick from the list") is active
     dialog._follow_layout_supported.return_value = False
     dialog_class._sync_follow_layout_controls(dialog)
@@ -138,7 +138,7 @@ def test_layout_hints_keep_search_matches(
     assert dialog._on_search_changed.call_count == 2
 
 
-def test_advanced_search_prefers_page_over_language_hint(
+def test_language_hint_does_not_capture_advanced_search(
     settings_dialog: Any, dialog_class: type[Any]
 ) -> None:
     dialog = _controls_stub(switch_on=True, supported=True)
@@ -162,10 +162,11 @@ def test_advanced_search_prefers_page_over_language_hint(
         dialog._pages.append(page)
 
     dialog_class._on_search_changed(dialog, dialog.search_entry)
-    row.set_visible.assert_called_once_with(True)
+    row.set_visible.assert_called_once_with(False)
     dialog.settings_stack.set_visible_child_name.assert_called_once_with("advanced")
 
-    dialog_class._on_search_changed(dialog, dialog.search_entry, keep_page=True)
+    dialog.search_entry.get_text.return_value = "follow keyboard layout"
+    dialog_class._on_search_changed(dialog, dialog.search_entry)
     dialog.settings_stack.set_visible_child_name.assert_called_with("model")
 
 
@@ -201,7 +202,7 @@ def test_turning_the_mode_on_disables_the_language_picker(dialog_class: type[Any
     dialog.follow_layout_row.set_sensitive.assert_called_once_with(True)
     dialog.language_row.set_sensitive.assert_called_once_with(False)
     dialog.simple_language_row.set_subtitle.assert_called_once_with(
-        "Turn off Follow keyboard layout in Advanced to choose a language"
+        "Expand the engine settings below and turn off Follow keyboard layout"
     )
     dialog.language_row.set_subtitle.assert_called_once_with(
         "Turn off Follow keyboard layout to choose a language"

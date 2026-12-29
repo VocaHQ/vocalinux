@@ -682,7 +682,7 @@ LANGUAGE_PICKER_HINT = "Search or pick from the list"
 FOLLOW_LAYOUT_KEYWORDS = ("keyboard", "layout", "follow", "bilingual", "language", "switch")
 SPECIALIZATION_HINT = "Variant for language, speed, or memory use"
 FOLLOW_LANGUAGE_HINT = "Turn off Follow keyboard layout to choose a language"
-SIMPLE_FOLLOW_HINT = "Turn off Follow keyboard layout in Advanced to choose a language"
+SIMPLE_FOLLOW_HINT = "Expand the engine settings below and turn off Follow keyboard layout"
 FOLLOW_MODEL_HINT = "Follow keyboard layout needs a multilingual model"
 LANGUAGE_TOOLTIP = (
     "Choose the language you dictate in. Search the list. Picking a language "
@@ -3322,13 +3322,7 @@ class SettingsDialog(AboutSectionMixin):
                 page.match_count_label.set_text(str(page_matches))
                 page.match_count_label.show()
                 page.sidebar_row.set_sensitive(True)
-                # A hint can mention another page by name. Prefer that page
-                # on a fresh search, but keep the user's place on a refresh.
-                if (
-                    match_page is None
-                    or page.name == current_page
-                    or (not keep_page and page.title.casefold() == query.casefold())
-                ):
+                if match_page is None or page.name == current_page:
                     match_page = page
             else:
                 if page.update_badge_label is not None:
@@ -8825,8 +8819,8 @@ class SettingsDialog(AboutSectionMixin):
                     self.simple_language_combo.clear_active("Detected each time")
                 self.simple_language_row.set_sensitive(False)
                 self.simple_language_row.set_tooltip_text(
-                    "Follows your keyboard layout. Turn off Follow keyboard layout "
-                    "in Advanced to pick a language."
+                    "On this Speech Model page, expand Advanced below and turn off "
+                    "Follow keyboard layout to pick a language."
                 )
                 recommended, _ = self._get_recommended_whispercpp_model_for_language()
                 current = self._get_selected_whispercpp_model()
