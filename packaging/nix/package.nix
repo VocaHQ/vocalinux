@@ -45,7 +45,6 @@
   wl-clipboard,
   xclip,
   xsel,
-  xprop,
   setxkbmap,
   pulseaudio,
   alsa-utils,
@@ -64,7 +63,6 @@ let
     wl-clipboard # wl-copy / wl-paste
     xclip
     xsel
-    xprop
     setxkbmap
     ibus
     libnotify # notify-send

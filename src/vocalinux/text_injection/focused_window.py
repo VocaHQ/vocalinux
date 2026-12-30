@@ -8,12 +8,16 @@ common Wayland compositors so injection can pick the right chord.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -112,12 +116,14 @@ class FocusedWindow:
     wm_class: str = ""
     title: str = ""
     process_name: str = ""
+    # X11 WM_CLASS instance name: free text a user can set (xterm -name code).
+    wm_instance: str = ""
 
     def identity_blob(self) -> str:
         """Return a lowercase blob of app identity fields, excluding the title."""
         parts = [
             part
-            for part in (self.app_id, self.wm_class, self.process_name)
+            for part in (self.app_id, self.wm_instance, self.wm_class, self.process_name)
             if isinstance(part, str) and part
         ]
         return " ".join(parts).lower()
@@ -146,20 +152,36 @@ def _identity_tokens(window: FocusedWindow) -> set[str]:
     return tokens
 
 
+def _names_terminal(window: FocusedWindow) -> bool:
+    """Return True when app id, class or process names a terminal and none names an IDE."""
+    tokens = _identity_tokens(window)
+    if tokens & _NESTED_TERMINAL_HOSTS:
+        return False
+    if tokens & TERMINAL_APP_TOKENS:
+        return True
+    fields = (window.app_id, window.wm_class, window.process_name)
+    identity = " ".join(field for field in fields if isinstance(field, str)).lower()
+    return any(hint in identity for hint in _TERMINAL_IDENTITY_HINTS)
+
+
 def looks_like_terminal(window: FocusedWindow) -> bool:
     """Return True when the window identity is a standalone terminal emulator.
 
     Nested terminal panels inside IDEs are left to the Settings override,
     because window title matching is too noisy (``terminal.py``, "Terminal"
     sidebars, and similar).
+
+    On X11 the class names the application, while the instance is free text
+    (``xterm -name code``, a browser's site name). The instance only counts when
+    nothing else names a terminal or an IDE, and only as an exact terminal name,
+    so ``xterm -class WorkProfile`` is still a terminal.
     """
-    tokens = _identity_tokens(window)
-    if tokens & _NESTED_TERMINAL_HOSTS:
-        return False
-    if tokens & TERMINAL_APP_TOKENS:
+    if _names_terminal(window):
         return True
-    identity = window.identity_blob()
-    return any(hint in identity for hint in _TERMINAL_IDENTITY_HINTS)
+    if not window.wm_instance or _identity_tokens(window) & _NESTED_TERMINAL_HOSTS:
+        return False
+    # Compared as written: normalizing would turn a site name like "tab.by" into "tabby".
+    return window.wm_instance.lower() in TERMINAL_APP_TOKENS
 
 
 def _run_text(cmd: list[str], env: Optional[dict[str, str]] = None) -> str:
@@ -203,40 +225,125 @@ def _x11_probe_env() -> dict[str, str]:
     return env
 
 
-def read_wm_class(
-    window_id: str,
-    env: Optional[dict[str, str]] = None,
-    *,
-    xdotool_fallback: bool = False,
-) -> str:
-    """Return an X11 window's WM_CLASS without tripping xdotool's abort.
+class _XcbCookie(ctypes.Structure):
+    """``xcb_get_property_cookie_t``, which libxcb passes by value."""
 
-    ``xdotool getwindowclassname`` hands an uninitialized ``XClassHint`` to
-    ``XFree`` when the window carries no WM_CLASS, so the process dies with
-    SIGABRT ("free(): invalid size") and leaves a coredump behind. KDE Plasma
-    on Wayland hits that on every probe: while a native Wayland client holds
-    focus, KWin points XWayland's _NET_ACTIVE_WINDOW at a property-less window
-    that ``xdotool getactivewindow`` still reports as the active window.
+    _fields_ = [("sequence", ctypes.c_uint)]
 
-    ``xprop`` reads the property safely, so it is the primary source. When
-    xprop is missing and ``xdotool_fallback`` is true, xdotool is used even
-    for class-only clients (no title, no pid). A property-less placeholder
-    may then abort the child; ``_run_text`` swallows that failure.
+
+_XA_WM_CLASS = 67
+# One libxcb read at a time: a frozen server then holds one blocked thread, not one per probe.
+_WM_CLASS_READ = threading.Semaphore(1)
+_XCB_ANY_PROPERTY_TYPE = 0
+
+
+def _query_wm_class(window_id: int, display_name: str) -> tuple[str, str]:
+    """Read WM_CLASS over a short-lived libxcb connection.
+
+    libxcb rather than Xlib: Xlib's default handler exits the whole process
+    when the window has vanished (BadWindow); here that is only a NULL reply.
     """
-    if not window_id:
-        return ""
-    if env is None:
-        env = _x11_probe_env()
-    if shutil.which("xprop"):
-        xprop = _run_text(["xprop", "-id", window_id, "WM_CLASS"], env)
-        return " ".join(re.findall(r'"([^"]+)"', xprop))
-    if xdotool_fallback and shutil.which("xdotool"):
-        return _run_text(["xdotool", "getwindowclassname", window_id], env)
-    return ""
+    xcb = ctypes.CDLL("libxcb.so.1")
+    xcb.xcb_connect.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    xcb.xcb_connect.restype = ctypes.c_void_p
+    xcb.xcb_connection_has_error.argtypes = [ctypes.c_void_p]
+    xcb.xcb_get_property.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint8,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    xcb.xcb_get_property.restype = _XcbCookie
+    xcb.xcb_get_property_reply.argtypes = [ctypes.c_void_p, _XcbCookie, ctypes.c_void_p]
+    xcb.xcb_get_property_reply.restype = ctypes.c_void_p
+    xcb.xcb_get_property_value.argtypes = [ctypes.c_void_p]
+    xcb.xcb_get_property_value.restype = ctypes.c_void_p
+    xcb.xcb_get_property_value_length.argtypes = [ctypes.c_void_p]
+    xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
+    xcb.xcb_disconnect.restype = None
+    libc = ctypes.CDLL(None)
+    libc.free.argtypes = [ctypes.c_void_p]
+    libc.free.restype = None
+
+    # Never NULL: a failed connection is an object in an error state.
+    connection = xcb.xcb_connect(os.fsencode(display_name), None)
+    try:
+        if xcb.xcb_connection_has_error(connection):
+            logger.debug("Cannot open X display %r to read WM_CLASS", display_name)
+            return "", ""
+        # 256 four-byte units: far more than any real class, and one atomic read.
+        cookie = xcb.xcb_get_property(
+            connection, 0, window_id, _XA_WM_CLASS, _XCB_ANY_PROPERTY_TYPE, 0, 256
+        )
+        reply = xcb.xcb_get_property_reply(connection, cookie, None)
+        if not reply:
+            return "", ""
+        try:
+            # The reply's second byte is the property format: 8 for text, 0 when unset.
+            if ctypes.string_at(reply, 2)[1] != 8:
+                return "", ""
+            value = ctypes.string_at(
+                xcb.xcb_get_property_value(reply), xcb.xcb_get_property_value_length(reply)
+            )
+        finally:
+            libc.free(reply)
+    finally:
+        xcb.xcb_disconnect(connection)
+    # Escape non-ASCII bytes, as xprop does: token matching splits on accented
+    # letters, which would find the terminal "rio" in "cenário".
+    instance, _, rest = value.decode("ascii", "backslashreplace").partition("\0")
+    return instance, rest.partition("\0")[0]
+
+
+def read_wm_class(window_id: str) -> tuple[str, str]:
+    """Return an X11 window's WM_CLASS as (instance, class), empty when it has none.
+
+    ``xdotool getwindowclassname`` must not be used for this. Before xdotool
+    4.20251130.1 it frees an uninitialized ``XClassHint`` when the window has
+    no WM_CLASS and dies with SIGABRT; later versions print a literal "(null)".
+    KDE Plasma on Wayland has such a window active whenever a native Wayland
+    client holds focus: KWin's property-less XWayland placeholder.
+
+    libxcb waits for the server without a timeout, so the read runs on its own
+    daemon thread, and only one runs at a time: a server frozen in mid-read
+    costs that one thread, and later reads give up after the same timeout.
+    """
+    if not window_id.isdigit():
+        return "", ""
+    deadline = time.monotonic() + _PROBE_TIMEOUT
+    if not _WM_CLASS_READ.acquire(timeout=_PROBE_TIMEOUT):
+        logger.debug("An earlier WM_CLASS read is still blocked; skipping window %s", window_id)
+        return "", ""
+    display_name = _x11_probe_env()["DISPLAY"]
+    result: queue.Queue[tuple[str, str]] = queue.Queue(maxsize=1)
+
+    def read() -> None:
+        try:
+            result.put(_query_wm_class(int(window_id), display_name))
+        except (AttributeError, OSError) as exc:
+            logger.debug("Cannot read WM_CLASS with libxcb: %s", exc)
+            result.put(("", ""))
+        finally:
+            _WM_CLASS_READ.release()
+
+    try:
+        threading.Thread(target=read, daemon=True, name="vocalinux-wm-class").start()
+    except RuntimeError as exc:
+        _WM_CLASS_READ.release()
+        logger.debug("Cannot start the WM_CLASS reader: %s", exc)
+        return "", ""
+    try:
+        return result.get(timeout=max(deadline - time.monotonic(), 0))
+    except queue.Empty:
+        logger.debug("Timed out reading WM_CLASS of window %s", window_id)
+        return "", ""
 
 
 def _focused_window_x11() -> Optional[FocusedWindow]:
-    """Identify the active X11 / XWayland window via xdotool."""
+    """Identify the active X11 / XWayland window via xdotool and libxcb."""
     if not shutil.which("xdotool"):
         return None
     env = _x11_probe_env()
@@ -245,9 +352,10 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
         return None
     title = _run_text(["xdotool", "getwindowname", window_id], env)
     pid = _run_text(["xdotool", "getwindowpid", window_id], env)
-    wm_class = read_wm_class(window_id, env, xdotool_fallback=True)
+    wm_instance, wm_class = read_wm_class(window_id)
     return FocusedWindow(
         wm_class=wm_class,
+        wm_instance=wm_instance,
         title=title,
         process_name=_process_name_for_pid(pid),
     )
@@ -349,7 +457,7 @@ def focused_xwayland_client_without_ibus() -> bool:
         return False
     pid = _run_text(["xdotool", "getwindowpid", window_id], env)
     if not pid.isdigit():
-        if not read_wm_class(window_id, env):
+        if not any(read_wm_class(window_id)):
             return False
         logger.debug("Focused XWayland window %s has no pid; assuming no IBus", window_id)
         return True
@@ -389,13 +497,19 @@ def _pid_from_payload(payload: dict[str, Any]) -> str:
 def _focused_from_json_object(payload: dict[str, Any]) -> FocusedWindow:
     """Build a FocusedWindow from a compositor JSON object."""
     wm_class = _first_string(payload, "class", "app_id")
+    wm_instance = ""
     window_properties = payload.get("window_properties")
     if isinstance(window_properties, dict):
-        wm_class = wm_class or _first_string(window_properties, "class", "instance")
+        # Sway's XWayland windows: the same WM_CLASS pair the X11 probe reads.
+        wm_class = wm_class or _first_string(window_properties, "class")
+        # Unstripped, so it compares the same as the X11 reader's value.
+        instance = window_properties.get("instance")
+        wm_instance = instance if isinstance(instance, str) else ""
     pid = _pid_from_payload(payload)
     return FocusedWindow(
         app_id=_first_string(payload, "app_id", "class"),
         wm_class=wm_class,
+        wm_instance=wm_instance,
         title=_first_string(payload, "title", "name"),
         process_name=_process_name_for_pid(pid),
     )

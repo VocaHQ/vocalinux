@@ -11,6 +11,7 @@ from unittest import mock
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
+from fake_x11 import FakeWindow, FakeX11
 
 if "gi" not in sys.modules:
     sys.modules["gi"] = MagicMock()
@@ -1269,6 +1270,23 @@ class TestLogWindowInfo(unittest.TestCase):
         ):
             with patch.object(obj, "_log_x11_window_info", side_effect=Exception("err")):
                 obj._log_current_window_info()
+
+    def test_x11_window_info_reads_class_without_xdotool_classname(self) -> None:
+        """Debug logging must not crash xdotool on windows without WM_CLASS (#1124)."""
+        from vocalinux.text_injection.text_injector import DesktopEnvironment
+
+        for environment in (DesktopEnvironment.X11, DesktopEnvironment.WAYLAND_XDOTOOL):
+            for wm_class, logged in ((b"xterm\0XTerm\0", "xterm XTerm"), (None, "")):
+                with self.subTest(environment=environment, wm_class=wm_class):
+                    obj = _make_injector(environment)
+                    x11 = FakeX11({"2097152": FakeWindow(wm_class, "zsh", "77")}, ["2097152"])
+                    with (
+                        x11.installed(),
+                        patch("vocalinux.text_injection.text_injector.logger.debug") as debug,
+                    ):
+                        obj._log_x11_window_info()
+                    debug.assert_any_call(f"Window class: {logged}")
+                    debug.assert_any_call("Window PID: 77")
 
 
 class TestInjectKeyboardShortcut(unittest.TestCase):

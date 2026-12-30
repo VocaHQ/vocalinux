@@ -309,7 +309,7 @@ export default function NixosInstallPage() {
             "whisper.cpp (the default engine), with pywhispercpp built from its PyPI sdist with the Vulkan backend",
             "Silero neural VAD through onnxruntime (the [vad] extra)",
             "GTK 3, PyGObject and the AppIndicator typelib from nixpkgs",
-            "xdotool, wtype, ydotool, wl-clipboard, xclip, xsel, xprop, setxkbmap, ibus, gdbus, notify-send, paplay, aplay and vulkaninfo on PATH",
+            "xdotool, wtype, ydotool, wl-clipboard, xclip, xsel, setxkbmap, ibus, gdbus, notify-send, paplay, aplay and vulkaninfo on PATH",
             "A desktop entry and the app icon",
           ].map((item) => (
             <li key={item} className="flex items-start gap-2">

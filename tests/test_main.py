@@ -18,8 +18,11 @@ sys.modules["gi"] = MagicMock()
 sys.modules["gi.repository"] = MagicMock()
 
 # Update import to use the new package structure
+from fake_x11 import FakeWindow, FakeX11
+
 from vocalinux.common_types import RecognitionState
 from vocalinux.main import check_dependencies, main, parse_arguments
+from vocalinux.text_injection import focused_window
 from vocalinux.ui.transcription_history import TranscriptionHistory
 
 
@@ -2079,6 +2082,37 @@ class TestPadRoutingCallbacks(unittest.TestCase):
             boot.pad.append_text.assert_not_called()
         finally:
             boot.stack.close()
+
+    def test_late_delivery_tells_class_only_client_from_kwin_placeholder(self) -> None:
+        """Only WM_CLASS separates these two windows, so losing it would send
+        dictation to the wrong application (#1124)."""
+        placeholder, client = "2097152", "4194311"
+        windows = {placeholder: FakeWindow(), client: FakeWindow(b"xterm\0XTerm\0")}
+        probe = focused_window.get_focused_window
+        for active, delivered in (
+            ([client, placeholder], False),
+            ([placeholder, client], False),
+            ([client, client], True),
+            ([placeholder, placeholder], True),
+        ):
+            with self.subTest(active=active):
+                boot = _boot_main_callbacks(dictate_to_pad=False, post_script="/bin/cat")
+                try:
+                    with (
+                        FakeX11(windows, list(active)).installed(),
+                        patch("vocalinux.text_injection.focused_window.get_focused_window", probe),
+                    ):
+                        boot.text_cb("hello").result(timeout=10)
+                    self.assertEqual(boot.text_system.inject_text.called, delivered)
+
+                    with (
+                        FakeX11(windows, list(active)).installed(),
+                        patch("vocalinux.text_injection.focused_window.get_focused_window", probe),
+                    ):
+                        ran = boot.action_cb("select_all").result(timeout=10)
+                    self.assertEqual(bool(ran), delivered)
+                finally:
+                    boot.stack.close()
 
     def test_pad_bound_action_survives_focus_change(self) -> None:
         """Pad-bound editing commands are not dropped on a focus change."""
