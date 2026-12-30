@@ -136,7 +136,6 @@ parts:
       - pulseaudio-utils # paplay for start/stop UI sounds; pactl lists microphones
       - xdotool
       - wtype # virtual-keyboard protocol (GNOME often rejects this)
-      - x11-utils # xprop for XWayland WM_CLASS
       - xsel
       - xclip
       - wl-clipboard

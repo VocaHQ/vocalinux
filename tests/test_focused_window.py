@@ -1,9 +1,18 @@
 """Tests for focused-window identity and terminal detection."""
 
+import ctypes.util
 import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
 import unittest
-from typing import Optional
+from typing import Any, Optional
 from unittest.mock import MagicMock, mock_open, patch
+
+from fake_x11 import FakeWindow, FakeX11
 
 from vocalinux.text_injection.focused_window import (
     FocusedWindow,
@@ -13,7 +22,10 @@ from vocalinux.text_injection.focused_window import (
     get_focused_window,
     is_focused_window_terminal,
     looks_like_terminal,
+    read_wm_class,
 )
+
+_MODULE = "vocalinux.text_injection.focused_window"
 
 
 class TestLooksLikeTerminal(unittest.TestCase):
@@ -124,118 +136,245 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertEqual(window.app_id, "foot")
         self.assertTrue(looks_like_terminal(window))
 
-    def test_x11_uses_xdotool_class(self):
-        with patch.dict("os.environ", {"WAYLAND_DISPLAY": ""}, clear=False):
-            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
-                mock_which.side_effect = lambda cmd: "/usr/bin/" + cmd if cmd == "xdotool" else None
-                with patch("vocalinux.text_injection.focused_window.subprocess.run") as mock_run:
+    def _probe_x11(
+        self, x11: FakeX11, *, tools: frozenset[str] = frozenset({"xdotool"}), comm: str = ""
+    ) -> Optional[FocusedWindow]:
+        """Probe a fake X11 desktop whose client process, if any, is named ``comm``."""
+        with (
+            patch.dict("os.environ", {"WAYLAND_DISPLAY": "", "DISPLAY": ":7"}, clear=False),
+            patch(f"{_MODULE}.open", mock_open(read_data=f"{comm}\n")),
+            x11.installed(tools) as self.xcb,
+        ):
+            return get_focused_window()
 
-                    def _run(cmd, **_kwargs):
-                        mapping = {
-                            ("xdotool", "getactivewindow"): "12345",
-                            ("xdotool", "getwindowclassname", "12345"): "konsole",
-                            ("xdotool", "getwindowname", "12345"): "zsh",
-                            ("xdotool", "getwindowpid", "12345"): "77",
-                        }
-                        return MagicMock(returncode=0, stdout=mapping.get(tuple(cmd), ""))
+    def _probe_wm_class(self, wm_class: Optional[bytes], **window: Any) -> Optional[FocusedWindow]:
+        """Probe a desktop with one window that carries this raw WM_CLASS."""
+        return self._probe_x11(FakeX11({"12345": FakeWindow(wm_class, **window)}, ["12345"]))
 
-                    mock_run.side_effect = _run
-                    with patch(
-                        "vocalinux.text_injection.focused_window.open",
-                        mock_open(read_data="konsole\n"),
-                    ):
-                        window = get_focused_window()
-        self.assertIsNotNone(window)
-        assert window is not None
-        self.assertEqual(window.wm_class, "konsole")
-        self.assertTrue(looks_like_terminal(window))
+    def test_compositor_class_with_spaces_is_not_split_into_a_terminal(self) -> None:
+        """Hyprland reports one class; its last word is not a class of its own."""
+        payload = json.dumps({"class": "Code Terminal", "title": "main.py"})
+        with (
+            patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-1"}, clear=False),
+            patch(f"{_MODULE}.shutil.which", side_effect=lambda cmd: cmd == "hyprctl" or None),
+            patch(f"{_MODULE}._run_text", return_value=payload),
+        ):
+            self.assertFalse(is_focused_window_terminal())
 
-    def test_x11_reads_wm_class_with_xprop_never_xdotool(self):
-        """xdotool getwindowclassname aborts on class-less windows; use xprop."""
-        commands: list[tuple[str, ...]] = []
-        with patch.dict("os.environ", {"WAYLAND_DISPLAY": ""}, clear=False):
-            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
-                mock_which.side_effect = lambda cmd: (
-                    "/usr/bin/" + cmd if cmd in {"xdotool", "xprop"} else None
-                )
-                with patch("vocalinux.text_injection.focused_window.subprocess.run") as mock_run:
+    def test_x11_reads_instance_and_class(self) -> None:
+        x11 = FakeX11({"12345": FakeWindow(b"konsole\0Konsole\0", "zsh", "77")}, ["12345"])
+        window = self._probe_x11(x11, comm="konsole")
+        self.assertEqual(
+            window,
+            FocusedWindow(
+                wm_instance="konsole", wm_class="Konsole", title="zsh", process_name="konsole"
+            ),
+        )
+        self.xcb.xcb_connect.assert_called_once_with(b":7", None)
 
-                    def _run(cmd, **_kwargs):
-                        commands.append(tuple(cmd))
-                        mapping = {
-                            ("xdotool", "getactivewindow"): "12345",
-                            ("xdotool", "getwindowname", "12345"): "zsh",
-                            ("xdotool", "getwindowpid", "12345"): "77",
-                            ("xprop", "-id", "12345", "WM_CLASS"): (
-                                'WM_CLASS(STRING) = "konsole", "konsole"'
-                            ),
-                        }
-                        return MagicMock(returncode=0, stdout=mapping.get(tuple(cmd), ""))
+    def test_x11_wm_class_does_not_depend_on_xprop(self) -> None:
+        """One reader everywhere: an installed xprop changes neither result nor commands."""
+        for tools in ({"xdotool"}, {"xdotool", "xprop"}):
+            with self.subTest(tools=tools):
+                x11 = FakeX11({"12345": FakeWindow(b"code\0XTerm\0")}, ["12345"])
+                window = self._probe_x11(x11, tools=frozenset(tools))
+                self.assertEqual(window, FocusedWindow(wm_instance="code", wm_class="XTerm"))
+                self.assertEqual({cmd[0] for cmd in x11.commands}, {"xdotool"})
 
-                    mock_run.side_effect = _run
-                    with patch(
-                        "vocalinux.text_injection.focused_window.open",
-                        mock_open(read_data="konsole\n"),
-                    ):
-                        window = get_focused_window()
-        self.assertNotIn("getwindowclassname", [arg for cmd in commands for arg in cmd])
-        self.assertIsNotNone(window)
-        assert window is not None
-        self.assertEqual(window.wm_class, "konsole konsole")
-        self.assertTrue(looks_like_terminal(window))
+    def test_x11_window_without_wm_class_is_an_empty_identity(self) -> None:
+        """xdotool 3 aborts on such windows, whatever title or pid they carry (#1124).
 
-    def test_x11_placeholder_classname_abort_is_contained(self):
-        """Without xprop, the placeholder still probes classname; abort is swallowed."""
-        commands: list[tuple[str, ...]] = []
-        with patch.dict("os.environ", {"WAYLAND_DISPLAY": ""}, clear=False):
-            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
-                mock_which.side_effect = lambda cmd: "/usr/bin/" + cmd if cmd == "xdotool" else None
-                with patch("vocalinux.text_injection.focused_window.subprocess.run") as mock_run:
+        The result must not be None, which would disable the focus-change check.
+        """
+        for title, pid, comm in (("", "", ""), ("zsh", "", ""), ("", "77", "app")):
+            with self.subTest(title=title, pid=pid):
+                x11 = FakeX11({"2097152": FakeWindow(None, title, pid)}, ["2097152"])
+                window = self._probe_x11(x11, comm=comm)
+                self.assertEqual(window, FocusedWindow(title=title, process_name=comm))
 
-                    def _run(cmd, **_kwargs):
-                        commands.append(tuple(cmd))
-                        if tuple(cmd) == ("xdotool", "getactivewindow"):
-                            return MagicMock(returncode=0, stdout="2097152")
-                        if tuple(cmd) == ("xdotool", "getwindowname", "2097152"):
-                            return MagicMock(returncode=0, stdout="")
-                        # getwindowpid / getwindowclassname fail: no pid, no class.
-                        # Classname abort is contained by _run_text (non-zero / OSError).
-                        return MagicMock(returncode=1, stdout="")
-
-                    mock_run.side_effect = _run
-                    window = get_focused_window()
-        self.assertIn("getwindowclassname", [arg for cmd in commands for arg in cmd])
-        self.assertIsNotNone(window)
-        assert window is not None
-        self.assertEqual(window.wm_class, "")
-        self.assertFalse(looks_like_terminal(window))
-
-    def test_x11_class_only_client_uses_xdotool_when_xprop_missing(self):
+    def test_x11_class_only_client_keeps_its_class(self) -> None:
         """A real X11 terminal with WM_CLASS but no title/pid must still classify."""
-        commands: list[tuple[str, ...]] = []
-        with patch.dict("os.environ", {"WAYLAND_DISPLAY": ""}, clear=False):
-            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
-                mock_which.side_effect = lambda cmd: "/usr/bin/" + cmd if cmd == "xdotool" else None
-                with patch("vocalinux.text_injection.focused_window.subprocess.run") as mock_run:
-
-                    def _run(cmd, **_kwargs):
-                        commands.append(tuple(cmd))
-                        if tuple(cmd) == ("xdotool", "getactivewindow"):
-                            return MagicMock(returncode=0, stdout="12345")
-                        if tuple(cmd) == ("xdotool", "getwindowname", "12345"):
-                            return MagicMock(returncode=0, stdout="")
-                        if tuple(cmd) == ("xdotool", "getwindowclassname", "12345"):
-                            return MagicMock(returncode=0, stdout="konsole")
-                        # getwindowpid fails: some clients expose class but not pid.
-                        return MagicMock(returncode=1, stdout="")
-
-                    mock_run.side_effect = _run
-                    window = get_focused_window()
-        self.assertIn("getwindowclassname", [arg for cmd in commands for arg in cmd])
-        self.assertIsNotNone(window)
+        window = self._probe_wm_class(b"xterm\0XTerm\0")
+        self.assertEqual(window, FocusedWindow(wm_instance="xterm", wm_class="XTerm"))
         assert window is not None
-        self.assertEqual(window.wm_class, "konsole")
         self.assertTrue(looks_like_terminal(window))
+
+    def test_x11_terminal_class_wins_over_an_ide_instance(self) -> None:
+        """The instance is free text (xterm -name code); the class names the application."""
+        for raw, comm, expected in (
+            (b"code\0XTerm\0", "", True),
+            (b"code\0XTerm\0", "xterm", True),
+            (b"code\0Org.gnome.Terminal\0", "", True),
+            # Spaces in either name must not hide the class.
+            (b"code\0Alacritty Dev\0", "", True),
+            (b"code\0Cool Retro Term\0", "", True),
+            (b"my code\0XTerm\0", "", True),
+            # A custom class leaves only the instance to go by.
+            (b"xterm\0WorkProfile\0", "", True),
+            # An IDE class or process still means its nested terminal, not a standalone one.
+            (b"code\0Code\0", "", False),
+            (b"xterm\0Code\0", "", False),
+            (b"code terminal\0Code - OSS\0", "", False),
+            (b"code\0XTerm\0", "code", False),
+            # The class is one name, not words to try one by one.
+            (b"\0Code Terminal\0", "", False),
+            # A free-text instance counts only as an exact terminal name.
+            (b"console.cloud.google.com\0Google-chrome\0", "", False),
+            (b"console.cloud.google.com\0Google-chrome\0", "chrome", False),
+            (b"my-terminal\0WorkProfile\0", "", False),
+            # Punctuation is not dropped: a site "tab.by" is not the terminal Tabby.
+            (b"tab.by\0Google-chrome\0", "", False),
+            (b"x.term\0WorkProfile\0", "", False),
+            (b"Tabby\0WorkProfile\0", "", True),
+        ):
+            with self.subTest(raw=raw, comm=comm):
+                x11 = FakeX11({"12345": FakeWindow(raw, pid="77" if comm else "")}, ["12345"])
+                window = self._probe_x11(x11, comm=comm)
+                assert window is not None
+                self.assertEqual(looks_like_terminal(window), expected)
+
+    def test_sway_xwayland_window_keeps_instance_apart(self) -> None:
+        """Sway gives XWayland windows no app_id, only window_properties."""
+        for props, expected in (
+            ({"class": "WorkProfile", "instance": "xterm"}, True),
+            ({"class": "", "instance": "console.cloud.google.com"}, False),
+            ({"class": "Code Terminal", "instance": ""}, False),
+            ({"class": "WorkProfile", "instance": " xterm "}, False),
+        ):
+            with self.subTest(props=props):
+                tree = {"nodes": [{"focused": True, "app_id": None, "window_properties": props}]}
+                with (
+                    patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-1"}, clear=False),
+                    patch(
+                        f"{_MODULE}.shutil.which", side_effect=lambda cmd: cmd == "swaymsg" or None
+                    ),
+                    patch(f"{_MODULE}._run_text", return_value=json.dumps(tree)),
+                ):
+                    window = get_focused_window()
+                assert window is not None
+                self.assertEqual(window.wm_instance, props["instance"])
+                self.assertEqual(looks_like_terminal(window), expected)
+
+    def test_x11_instance_is_part_of_the_identity(self) -> None:
+        """Two xterms with different instances are different targets for queued text."""
+        work = FocusedWindow(wm_instance="work", wm_class="XTerm", process_name="xterm")
+        home = FocusedWindow(wm_instance="home", wm_class="XTerm", process_name="xterm")
+        self.assertNotEqual(work.identity_blob(), home.identity_blob())
+
+    def test_x11_partial_and_odd_wm_class_values(self) -> None:
+        for raw, instance, wm_class in (
+            (b"\0XTerm\0", "", "XTerm"),
+            (b"xterm\0\0", "xterm", ""),
+            (b"xterm", "xterm", ""),
+            (b"\0\0", "", ""),
+            (b"", "", ""),
+            (b"My App\0My App\0", "My App", "My App"),
+            (b"a\0b\0c\0", "a", "b"),
+            # Escaped, so the "rio" left after the accent is not taken for a terminal.
+            ("cenário".encode() + b"\0", r"cen\xc3\xa1rio", ""),
+        ):
+            with self.subTest(raw=raw):
+                window = self._probe_wm_class(raw)
+                self.assertEqual(window, FocusedWindow(wm_instance=instance, wm_class=wm_class))
+                assert window is not None
+                self.assertEqual(
+                    looks_like_terminal(window), "xterm" in (instance + wm_class).lower()
+                )
+
+    def test_x11_wm_class_that_is_not_text_is_ignored(self) -> None:
+        window = self._probe_wm_class(b"\1\0\0\0", wm_class_format=32)
+        self.assertEqual(window, FocusedWindow())
+
+    def test_x11_window_that_vanishes_has_no_class(self) -> None:
+        """The id outlives its window: the server answers BadWindow."""
+        self.assertEqual(self._probe_x11(FakeX11({}, ["12345"])), FocusedWindow())
+        self.xcb.free.assert_not_called()
+        self.xcb.xcb_disconnect.assert_called_once_with(0x1234)
+
+    def test_x11_connection_reads_one_property_and_is_released(self) -> None:
+        self._probe_wm_class(b"xterm\0XTerm\0")
+        # Predefined atom 67 is WM_CLASS; type 0 also accepts UTF8_STRING values.
+        self.xcb.xcb_get_property.assert_called_once_with(0x1234, 0, 12345, 67, 0, 0, 256)
+        self.xcb.free.assert_called_once()
+        self.xcb.xcb_disconnect.assert_called_once_with(0x1234)
+
+    def test_x11_refused_connection_leaves_the_class_empty(self) -> None:
+        x11 = FakeX11({"12345": FakeWindow(b"xterm\0", "zsh")}, ["12345"], connected=False)
+        with self.assertLogs(_MODULE, "DEBUG") as logs:
+            self.assertEqual(self._probe_x11(x11), FocusedWindow(title="zsh"))
+        self.assertIn("Cannot open X display ':7' to read WM_CLASS", logs.output[0])
+        self.xcb.xcb_get_property.assert_not_called()
+        self.xcb.xcb_disconnect.assert_called_once_with(0x1234)
+
+    def test_read_wm_class_without_libxcb(self) -> None:
+        """A missing library or symbol answers at once instead of waiting out the timeout."""
+        for error in (OSError("not found"), AttributeError("not found")):
+            with self.subTest(error=type(error).__name__):
+                with (
+                    patch("ctypes.CDLL", side_effect=error),
+                    self.assertLogs(_MODULE, "DEBUG") as logs,
+                ):
+                    self.assertEqual(read_wm_class("12345"), ("", ""))
+                self.assertEqual(
+                    logs.output, [f"DEBUG:{_MODULE}:Cannot read WM_CLASS with libxcb: not found"]
+                )
+
+    def test_read_wm_class_recovers_when_its_thread_cannot_start(self) -> None:
+        x11 = FakeX11({"12345": FakeWindow(b"xterm\0XTerm\0")}, ["12345"])
+        with x11.installed():
+            with patch(f"{_MODULE}.threading.Thread.start", side_effect=RuntimeError("no threads")):
+                self.assertEqual(read_wm_class("12345"), ("", ""))
+            self.assertEqual(read_wm_class("12345"), ("xterm", "XTerm"))
+
+    def test_read_wm_class_rejects_a_malformed_window_id(self) -> None:
+        with patch(f"{_MODULE}.threading.Thread") as thread:
+            for window_id in ("", "0x12", "none"):
+                self.assertEqual(read_wm_class(window_id), ("", ""))
+        thread.assert_not_called()
+
+    def test_read_wm_class_defaults_to_display_zero(self) -> None:
+        x11 = FakeX11({"12345": FakeWindow(b"xterm\0XTerm\0")}, ["12345"])
+        with patch.dict("os.environ"), x11.installed() as xcb:
+            os.environ.pop("DISPLAY", None)
+            self.assertEqual(read_wm_class("12345"), ("xterm", "XTerm"))
+        xcb.xcb_connect.assert_called_once_with(b":0", None)
+
+    def test_read_wm_class_gives_up_on_a_frozen_server(self) -> None:
+        """libxcb has no timeout of its own, and dictation waits for this answer."""
+        release = threading.Event()
+        x11 = FakeX11({"12345": FakeWindow(b"xterm\0XTerm\0")}, ["12345"])
+        with x11.installed() as xcb, patch(f"{_MODULE}._PROBE_TIMEOUT", 0.05):
+            xcb.xcb_connect.side_effect = lambda *_args: release.wait(5) and 0x1234
+            started = time.monotonic()
+            try:
+                with self.assertLogs(_MODULE, "DEBUG") as logs:
+                    for _ in range(3):
+                        self.assertEqual(read_wm_class("12345"), ("", ""))
+                self.assertLess(time.monotonic() - started, 2)
+                self.assertIn(
+                    f"DEBUG:{_MODULE}:Timed out reading WM_CLASS of window 12345", logs.output
+                )
+                readers = [t for t in threading.enumerate() if t.name == "vocalinux-wm-class"]
+                # Later reads wait for the blocked one instead of piling up threads.
+                self.assertEqual(len(readers), 1)
+                self.assertTrue(readers[0].daemon)
+            finally:
+                release.set()
+            readers[0].join(5)
+            self.assertEqual(read_wm_class("12345"), ("xterm", "XTerm"))
+
+    def test_read_wm_class_waits_for_a_server_that_recovers(self) -> None:
+        """A read that finds the earlier one still running waits for it, not skips."""
+        release = threading.Event()
+        x11 = FakeX11({"12345": FakeWindow(b"xterm\0XTerm\0")}, ["12345"])
+        with x11.installed() as xcb, patch(f"{_MODULE}._PROBE_TIMEOUT", 0.5):
+            xcb.xcb_connect.side_effect = lambda *_args: release.wait(5) and 0x1234
+            try:
+                self.assertEqual(read_wm_class("12345"), ("", ""))
+                threading.Timer(0.1, release.set).start()
+                self.assertEqual(read_wm_class("12345"), ("xterm", "XTerm"))
+            finally:
+                release.set()
 
     def test_probe_failure_returns_none(self):
         with patch("vocalinux.text_injection.focused_window.shutil.which", return_value=None):
@@ -252,7 +391,7 @@ class TestGetFocusedWindow(unittest.TestCase):
 class TestFocusedXWaylandClientWithoutIBus(unittest.TestCase):
     """Detect XWayland clients that IBus has no input context for (#972)."""
 
-    _MODULE = "vocalinux.text_injection.focused_window"
+    _MODULE = _MODULE
     _WAYLAND_ENV = {"WAYLAND_DISPLAY": "wayland-0", "DISPLAY": ":0"}
 
     def _probe(
@@ -260,7 +399,7 @@ class TestFocusedXWaylandClientWithoutIBus(unittest.TestCase):
         outputs: dict[str, str],
         *,
         environ: Optional[bytes] = None,
-        wm_class: str = "",
+        wm_class: tuple[str, str] = ("", ""),
         toolkits: frozenset[str] = frozenset(),
     ) -> bool:
         def fake_run_text(cmd: list[str], env: Optional[dict[str, str]] = None) -> str:
@@ -280,6 +419,22 @@ class TestFocusedXWaylandClientWithoutIBus(unittest.TestCase):
             open_patch,
         ):
             return focused_xwayland_client_without_ibus()
+
+    def test_client_without_pid_is_told_from_the_kwin_placeholder(self) -> None:
+        """WM_CLASS alone decides, with no xprop installed (#1124)."""
+        for wm_class, expected in ((b"xterm\0XTerm\0", True), (None, False)):
+            with self.subTest(wm_class=wm_class):
+                x11 = FakeX11({"2097152": FakeWindow(wm_class)}, ["2097152"])
+                with patch.dict("os.environ", self._WAYLAND_ENV, clear=False), x11.installed():
+                    self.assertEqual(focused_xwayland_client_without_ibus(), expected)
+
+    def test_client_without_pid_and_half_a_wm_class_is_a_client(self) -> None:
+        """Either name alone tells a client from the placeholder, which has neither."""
+        for wm_class in (b"xterm\0\0", b"\0XTerm\0"):
+            with self.subTest(wm_class=wm_class):
+                x11 = FakeX11({"2097152": FakeWindow(wm_class)}, ["2097152"])
+                with patch.dict("os.environ", self._WAYLAND_ENV, clear=False), x11.installed():
+                    self.assertTrue(focused_xwayland_client_without_ibus())
 
     def test_client_without_im_module(self) -> None:
         outputs = {"getactivewindow": "4194311", "getwindowpid": "1234"}
@@ -316,7 +471,9 @@ class TestFocusedXWaylandClientWithoutIBus(unittest.TestCase):
         self.assertFalse(self._probe({"getactivewindow": "2097152"}))
 
     def test_client_without_pid_but_with_class(self) -> None:
-        self.assertTrue(self._probe({"getactivewindow": "6291472"}, wm_class="tkprobe Tkprobe"))
+        self.assertTrue(
+            self._probe({"getactivewindow": "6291472"}, wm_class=("tkprobe", "Tkprobe"))
+        )
 
     def test_no_active_x11_window(self) -> None:
         self.assertFalse(self._probe({}))
@@ -395,3 +552,47 @@ class TestProcessToolkits(unittest.TestCase):
         with patch(f"{self._MODULE}.open", side_effect=PermissionError("denied")):
             self.assertEqual(_process_toolkits("1234"), set())
         self.assertEqual(_process_toolkits("not-a-pid"), set())
+
+
+@unittest.skipUnless(ctypes.util.find_library("xcb"), "libxcb is not installed")
+class TestReadWmClassWithRealLibxcb(unittest.TestCase):
+    """The ctypes signatures, which the libxcb double cannot check: a wrong one crashes."""
+
+    def test_unreachable_display(self) -> None:
+        with patch.dict("os.environ", {"DISPLAY": ":4093"}):
+            self.assertEqual(read_wm_class("12345"), ("", ""))
+
+    @unittest.skipUnless(
+        all(shutil.which(tool) for tool in ("Xvfb", "xprop", "xdpyinfo")),
+        "needs Xvfb, xprop and xdpyinfo",
+    )
+    def test_xvfb_root_window(self) -> None:
+        read_fd, write_fd = os.pipe()
+        # -noreset keeps the root's WM_CLASS once xprop disconnects.
+        server = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(write_fd), "-nolisten", "tcp", "-noreset"],
+            pass_fds=(write_fd,),
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(write_fd)
+        try:
+            with os.fdopen(read_fd) as pipe:
+                display = ":" + pipe.readline().strip()
+            info = subprocess.run(
+                ["xdpyinfo", "-display", display], capture_output=True, text=True, check=True
+            ).stdout
+            match = re.search(r"root window id:\s+(0x[0-9a-f]+)", info)
+            assert match is not None
+            root = str(int(match.group(1), 16))
+            with patch.dict("os.environ", {"DISPLAY": display}):
+                self.assertEqual(read_wm_class(root), ("", ""))
+                subprocess.run(
+                    ["xprop", "-display", display, "-root"]
+                    + ["-f", "WM_CLASS", "8s", "-set", "WM_CLASS", "xterm"],
+                    check=True,
+                )
+                self.assertEqual(read_wm_class(root), ("xterm", ""))
+                self.assertEqual(read_wm_class(str(0x1FFFFFFE)), ("", ""))  # BadWindow
+        finally:
+            server.terminate()
+            server.wait()

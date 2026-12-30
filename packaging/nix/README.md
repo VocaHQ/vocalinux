@@ -4,7 +4,7 @@ A flake that builds Vocalinux against nixpkgs: GTK 3, PyGObject and the
 AppIndicator typelib come from nixpkgs, and `pywhispercpp` — which nixpkgs
 does not package — is built from its PyPI sdist (it vendors whisper.cpp and
 pybind11). Every host tool the app probes for (`xdotool`, `wtype`, `ydotool`,
-`wl-clipboard`, `xclip`, `xsel`, `xprop`, `setxkbmap`, `ibus`, `gdbus`,
+`wl-clipboard`, `xclip`, `xsel`, `setxkbmap`, `ibus`, `gdbus`,
 `notify-send`, `paplay`, `aplay`) is wired onto PATH, so the wrapped binary
 behaves like a deb/rpm install with Recommends present.
 

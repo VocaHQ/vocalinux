@@ -3985,9 +3985,7 @@ class TextInjector:
             window_name = result.stdout.strip()
             logger.debug(f"Target window: '{window_name}' (ID: {window_id})")
 
-            # Prefer xprop; xdotool classname is last-resort when xprop is missing
-            # (see focused_window.read_wm_class).
-            window_class = read_wm_class(window_id, env, xdotool_fallback=True)
+            window_class = " ".join(name for name in read_wm_class(window_id) if name)
             logger.debug(f"Window class: {window_class}")
 
             # Get window PID
