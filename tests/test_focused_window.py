@@ -13,6 +13,7 @@ from vocalinux.text_injection.focused_window import (
     get_focused_window,
     is_focused_window_terminal,
     looks_like_terminal,
+    read_wm_class,
 )
 
 
@@ -181,8 +182,37 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertNotIn("getwindowclassname", [arg for cmd in commands for arg in cmd])
         self.assertIsNotNone(window)
         assert window is not None
-        self.assertEqual(window.wm_class, "konsole konsole")
+        self.assertEqual(window.wm_class, "konsole")
         self.assertTrue(looks_like_terminal(window))
+
+    def test_xprop_class_takes_precedence_over_instance(self) -> None:
+        """A custom instance name must not change the terminal paste shortcut."""
+        for instance, window_class, expected in (
+            ("code", "XTerm", True),
+            ("", "XTerm", True),
+            ("xterm", "Code", False),
+            ("xterm", "", True),
+        ):
+            with self.subTest(instance=instance, window_class=window_class):
+                output = f'WM_CLASS(STRING) = "{instance}", "{window_class}"'
+                with (
+                    patch(
+                        "vocalinux.text_injection.focused_window.shutil.which", return_value="xprop"
+                    ),
+                    patch("vocalinux.text_injection.focused_window._run_text", return_value=output),
+                ):
+                    window = FocusedWindow(wm_class=read_wm_class("12345"))
+                self.assertEqual(looks_like_terminal(window), expected)
+
+    def test_xprop_empty_fields_mean_no_class(self) -> None:
+        with (
+            patch("vocalinux.text_injection.focused_window.shutil.which", return_value="xprop"),
+            patch(
+                "vocalinux.text_injection.focused_window._run_text",
+                return_value='WM_CLASS(STRING) = "", ""',
+            ),
+        ):
+            self.assertEqual(read_wm_class("12345"), "")
 
     def test_x11_placeholder_classname_abort_is_contained(self):
         """Without xprop, the placeholder still probes classname; abort is swallowed."""

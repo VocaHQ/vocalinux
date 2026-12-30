@@ -229,7 +229,10 @@ def read_wm_class(
         env = _x11_probe_env()
     if shutil.which("xprop"):
         xprop = _run_text(["xprop", "-id", window_id, "WM_CLASS"], env)
-        return " ".join(re.findall(r'"([^"]+)"', xprop))
+        # WM_CLASS contains the instance followed by the class. Prefer the
+        # class like xdotool does: `xterm -name code` is still a terminal.
+        fields = re.findall(r'"([^"]*)"', xprop)
+        return next((field for field in reversed(fields) if field), "")
     if xdotool_fallback and shutil.which("xdotool"):
         return _run_text(["xdotool", "getwindowclassname", window_id], env)
     return ""
