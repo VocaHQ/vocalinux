@@ -185,9 +185,12 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertEqual(window.wm_class, "konsole")
         self.assertTrue(looks_like_terminal(window))
 
-    def test_xprop_class_takes_precedence_over_instance(self) -> None:
-        """A custom instance name must not change the terminal paste shortcut."""
+    def test_xprop_terminal_detection_without_process_name(self) -> None:
+        """Recognize a terminal with a custom instance or class, but never an IDE."""
         for instance, window_class, expected in (
+            ("xterm", "WorkProfile", True),
+            ("XTerm", "WorkProfile", True),
+            ("my-terminal", "WorkProfile", False),
             ("code", "XTerm", True),
             ("", "XTerm", True),
             ("xterm", "Code", False),
