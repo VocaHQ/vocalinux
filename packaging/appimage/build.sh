@@ -402,7 +402,7 @@ ensure_vulkan_headers() {
   VULKAN_INCLUDE_DIR="$WORKDIR/vulkan-headers/include"
   if [ ! -d "$VULKAN_INCLUDE_DIR" ]; then
     echo "== Fetching pinned Vulkan headers =="
-    checkout_pinned vulkan-headers "$WORKDIR/vulkan-headers"
+    checkout_pinned vulkan-headers "$WORKDIR/vulkan-headers" || return 1
   fi
   echo "  $(sed -n 's/.*VK_HEADER_VERSION \([0-9]*\).*/vulkan headers 1.x.\1/p' \
     "$VULKAN_INCLUDE_DIR/vulkan/vulkan_core.h" | head -1)"
@@ -411,10 +411,11 @@ ensure_vulkan_headers() {
   SPIRV_HEADERS_PREFIX="$WORKDIR/spirv-headers-prefix"
   if [ ! -f "$SPIRV_HEADERS_PREFIX/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]; then
     echo "== Installing pinned SPIRV-Headers =="
-    checkout_pinned spirv-headers "$WORKDIR/spirv-headers"
+    # Called under `if !`, where set -e is off: each step returns on its own.
+    checkout_pinned spirv-headers "$WORKDIR/spirv-headers" || return 1
     cmake -S "$WORKDIR/spirv-headers" -B "$WORKDIR/spirv-headers/build" -G Ninja \
-      -DSPIRV_HEADERS_ENABLE_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$SPIRV_HEADERS_PREFIX" >/dev/null
-    cmake --install "$WORKDIR/spirv-headers/build" >/dev/null
+      -DSPIRV_HEADERS_ENABLE_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$SPIRV_HEADERS_PREFIX" >/dev/null || return 1
+    cmake --install "$WORKDIR/spirv-headers/build" >/dev/null || return 1
   fi
   echo "  spirv-headers: $SPIRV_HEADERS_PREFIX"
 }
@@ -509,9 +510,8 @@ _compile_pywhispercpp_vulkan() {
   fi
 
   ensure_build_tools
-  ensure_vulkan_headers
-  if ! ensure_glslc; then
-    echo "Could not provide glslc; ggml cannot compile its Vulkan shaders." >&2
+  if ! ensure_vulkan_headers || ! ensure_glslc; then
+    echo "Could not provide the Vulkan headers or glslc; ggml cannot build its Vulkan backend." >&2
     if [ "$require_vulkan" = "1" ]; then
       exit 1
     fi
