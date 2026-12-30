@@ -109,8 +109,8 @@ checkout_pinned() {
   mkdir -p "$dest"
   git -C "$dest" init -q
   git -C "$dest" remote add origin "$(pin_field "$name" 4)"
-  git -C "$dest" fetch -q --depth 1 origin "$commit"
-  git -C "$dest" checkout -q FETCH_HEAD
+  git -C "$dest" fetch -q --depth 1 origin "$commit" || return 1
+  git -C "$dest" checkout -q "$commit"
 }
 
 # Seed typelibs Vocalinux imports directly, plus transitive GIR deps that Gtk
