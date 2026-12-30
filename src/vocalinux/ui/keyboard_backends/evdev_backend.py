@@ -1952,6 +1952,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self._combo_main_code: Optional[int] = None
         self._combo_modifier_sets: list[set[int]] = []
         self._combo_all_codes: set[int] = set()
+        self._combo_sources: dict[int, set[int]] = {}
         self._combo_pressed: set[int] = set()  # currently-held combo-relevant codes
         self._combo_active = False  # True while a push-to-talk combo hold is live
         # fds whose combo main-key press was consumed but not yet released —
@@ -2002,6 +2003,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self._combo_main_code = None
         self._combo_modifier_sets = []
         self._combo_all_codes = set()
+        self._combo_sources.clear()
         self._combo_pressed = set()
         self._combo_active = False
         self._combo_swallowed = set()
@@ -2035,9 +2037,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
         return all(bool(codes & self._combo_pressed) for codes in self._combo_modifier_sets)
 
     def _reset_combo_state(self) -> None:
-        """Drop cached combo key state after lost events (SYN_DROPPED / disconnect).
+        """Drop cached combo key state after lost events (SYN_DROPPED).
 
-        When the kernel drops events or a device disconnects, a modifier *release*
+        When the kernel drops events, a modifier *release*
         may be among the lost events. If we kept the stale "modifier held" state,
         the main key pressed alone could falsely toggle/start dictation, and a
         push-to-talk hold could stay stuck on. Clearing the pressed set fails
@@ -2050,6 +2052,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         press. Stale entries are pruned per-device on removal and during
         the SYN_DROPPED resync instead.
         """
+        self._combo_sources.clear()
         self._combo_pressed = set()
         # Ends an active push-to-talk hold (fires the release callback); no-op
         # for toggle mode or when no hold is active.
@@ -2100,10 +2103,11 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
     def _resync_ptt(self, device: InputDevice, synced: bool = True) -> None:
         device_id = id(device)
-        self.key_pressed_devices.discard(device_id)
+        held = self._hub.held_modifiers.get(device_id, set())
+        if not synced or not held.intersection(self._get_target_key_codes()):
+            self.key_pressed_devices.discard(device_id)
         if not synced:
             return
-        held = self._hub.held_modifiers.get(device_id, set())
         self._ptt_ignored = {
             key for key in self._ptt_ignored if key[0] != device_id or key[1] in held
         }
@@ -2127,9 +2131,14 @@ class EvdevKeyboardBackend(KeyboardBackend):
         # The fd can be recycled for a newly plugged device; a stale
         # swallowed press would then eat that device's first release.
         self._combo_swallowed.discard(fd)
-        # A disconnect can swallow the modifier release (e.g. a wireless
-        # split half dropping mid-hold); don't leave the combo logically held.
-        self._reset_combo_state()
+        # A split keyboard can still hold part or all of the shortcut.
+        if self._combo_sources.pop(id(device), None):
+            self._combo_pressed = set().union(*self._combo_sources.values())
+            if (
+                self._combo_main_code not in self._combo_pressed
+                or not self._required_modifiers_held()
+            ):
+                self._combo_released()
 
     def _drop_all_device_state(self) -> None:
         """Forget every fd-scoped shortcut pairing (shared layer teardown)."""
@@ -2248,6 +2257,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
         logger.info("Stopping evdev keyboard listener")
         self.active = False
+        self.key_pressed_devices.clear()
+        self._combo_sources.clear()
         # A listener stopped mid-hold must not leave the microphone open.
         # Keep the detector: its serial worker orders a queued stop/release
         # before the callbacks of a session started after a restart.
@@ -2380,11 +2391,11 @@ class EvdevKeyboardBackend(KeyboardBackend):
     def _handle_key_event(self, event: InputEvent, device: InputDevice) -> None:
         """Handle a key event from evdev."""
         if getattr(self, "_spec", None) is not None and self._spec.is_combo:
-            self._handle_combo_key_event(event)
+            self._handle_combo_key_event(event, device)
             return
         self._handle_modifier_key_event(event, device)
 
-    def _handle_combo_key_event(self, event: InputEvent) -> None:
+    def _handle_combo_key_event(self, event: InputEvent, device: InputDevice) -> None:
         """Handle a key event for a modifier+key combo (e.g. Alt+R).
 
         Combo state is tracked globally across all keyboard devices, which is
@@ -2402,8 +2413,12 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
             if code in self._combo_all_codes:
                 if value == 1:
+                    self._combo_sources.setdefault(id(device), set()).add(code)
                     self._combo_pressed.add(code)
                 elif value == 0:
+                    self._combo_sources.get(id(device), set()).discard(code)
+                    if any(code in keys for keys in self._combo_sources.values()):
+                        return
                     self._combo_pressed.discard(code)
 
             if code == self._combo_main_code:

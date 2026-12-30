@@ -2301,6 +2301,57 @@ class TestEvdevGrabAndForwarding:
                 call(target=backend.key_release_callback, daemon=True),
             ]
 
+    def test_unrelated_disconnect_preserves_combo_modifier(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="ctrl+f", mode="toggle")
+        backend.double_tap_callback = Mock()
+        first, second = MagicMock(), MagicMock()
+        backend._hub._dispatch_event(10, first, self._key_event(29), (backend,))
+        backend._drop_device_state(11, second)
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._hub._dispatch_event(10, first, self._key_event(33), (backend,))
+            thread.assert_called_once_with(target=backend.double_tap_callback, daemon=True)
+
+    def test_combo_release_waits_for_last_modifier_source(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="ctrl+f", mode="push_to_talk")
+        backend.register_press_callback(Mock())
+        backend.register_release_callback(Mock())
+        first, second = MagicMock(), MagicMock()
+        backend._hub._dispatch_event(10, first, self._key_event(29), (backend,))
+        backend._hub._dispatch_event(11, second, self._key_event(29), (backend,))
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._hub._dispatch_event(10, first, self._key_event(33), (backend,))
+            thread.assert_called_once_with(target=backend.key_press_callback, daemon=True)
+            thread.reset_mock()
+            backend._hub._dispatch_event(10, first, self._key_event(29, 0), (backend,))
+            thread.assert_not_called()
+            backend._drop_device_state(11, second)
+            thread.assert_called_once_with(target=backend.key_release_callback, daemon=True)
+
+    def test_disconnect_preserves_resynced_hold(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.register_release_callback(Mock())
+        first, second = MagicMock(), MagicMock()
+        backend._hub._dispatch_event(10, first, self._key_event(100), (backend,))
+        backend._hub._dispatch_event(11, second, self._key_event(100), (backend,))
+        backend._resync_ptt(second)
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._drop_device_state(10, first)
+            thread.assert_not_called()
+            backend._drop_device_state(11, second)
+            thread.assert_called_once_with(target=backend.key_release_callback, daemon=True)
+
+    def test_disconnect_after_stop_does_not_release(self) -> None:
+        backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
+        backend.register_release_callback(Mock())
+        device = MagicMock()
+        backend.active = True
+        backend._hub._dispatch_event(10, device, self._key_event(100), (backend,))
+        with patch.object(backend._hub, "unregister"):
+            backend.stop()
+        with patch("vocalinux.ui.keyboard_backends.evdev_backend.threading.Thread") as thread:
+            backend._drop_device_state(10, device)
+            thread.assert_not_called()
+
     def test_disconnect_releases_only_the_last_push_to_talk_key(self) -> None:
         backend = EvdevKeyboardBackend(shortcut="right_alt+right_alt", mode="push_to_talk")
         backend.register_release_callback(Mock())

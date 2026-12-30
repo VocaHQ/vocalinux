@@ -429,10 +429,10 @@ class TestEvdevComboRecovery:
     def test_device_disconnect_resets_combo_state(self):
         alt_l, _ = self._codes()
         b = evdev_backend.EvdevKeyboardBackend(shortcut="alt+r", mode="toggle")
-        b._handle_key_event(self._event(alt_l, 1), None)
+        fake_device = types.SimpleNamespace(close=lambda: None, name="fake")
+        b._handle_key_event(self._event(alt_l, 1), fake_device)
         assert alt_l in b._combo_pressed
 
-        fake_device = types.SimpleNamespace(close=lambda: None, name="fake")
         b._remove_keyboard_device(1234, fake_device)
         assert b._combo_pressed == set()
 
