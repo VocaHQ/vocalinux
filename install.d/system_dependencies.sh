@@ -279,16 +279,27 @@ install_system_dependencies() {
 
         fedora)
             # For Fedora/RHEL-based systems
+            local PACKAGE_MANAGER
             if command_exists dnf; then
+                PACKAGE_MANAGER=dnf
                 INSTALL_CMD="sudo dnf install -y"
                 UPDATE_CMD="sudo dnf check-update"
             elif command_exists yum; then
+                PACKAGE_MANAGER=yum
                 INSTALL_CMD="sudo yum install -y"
                 UPDATE_CMD="sudo yum check-update"
             else
                 print_error "No supported package manager found (dnf/yum)"
                 exit "$EXIT_MISSING_DEPS"
             fi
+
+            local OPTIONAL_PACKAGE
+            for OPTIONAL_PACKAGE in "${OPTIONAL_SYSTEM_PACKAGES[@]}"; do
+                # `info` matches installed and installable packages alike.
+                if "$PACKAGE_MANAGER" -q info "$OPTIONAL_PACKAGE" &>/dev/null; then
+                    SYSTEM_PACKAGES+=("$OPTIONAL_PACKAGE")
+                fi
+            done
 
             # Check for missing packages
             for pkg in "${SYSTEM_PACKAGES[@]}"; do

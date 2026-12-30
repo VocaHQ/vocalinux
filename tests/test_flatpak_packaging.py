@@ -471,3 +471,26 @@ def test_spirv_headers_module_installs_the_khronos_archive_with_cmake() -> None:
             r"vulkan-sdk-[0-9.]+\.tar\.gz",
             src["url"],
         ), src["url"]
+
+
+def test_the_pywhispercpp_module_fails_on_a_broken_library() -> None:
+    """ggml's Vulkan shader generator skips a shader when fork() fails, so a
+    builder short of processes links a libggml-vulkan with undefined symbols.
+    available_engines() hides the ImportError, so only an import inside the
+    module, after the libraries are linked, stops that build from being cached
+    and shipped without whisper.cpp."""
+    module = re.search(
+        r"^  - name: python3-pywhispercpp$(.*?)(?=^  - name: |\Z)",
+        DEPS_YAML.read_text(encoding="utf-8"),
+        re.M | re.S,
+    )
+    assert module, "the pywhispercpp module is gone; this test needs rewriting"
+    commands = module.group(1).split("    sources:")[0]
+    link = commands.find("ln -sf")
+    check = commands.find('python3 -c "from pywhispercpp.model import Model"')
+    assert link != -1, "the pywhispercpp libraries are no longer linked onto /app/lib"
+    assert check > link, "pywhispercpp is not imported after its libraries are linked"
+    install_line = next(line for line in commands.splitlines() if "pip3 install" in line)
+    assert (
+        "CMAKE_BUILD_PARALLEL_LEVEL=" in install_line
+    ), "the Vulkan shader build runs unbounded and can fail to fork on CI"

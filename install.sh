@@ -2145,7 +2145,7 @@ install_whispercpp_with_gpu_support() {
             # Provide helpful error messages for common issues
             if [[ "$GPU_BACKEND" == "Vulkan" ]]; then
                 print_info "  To use Vulkan GPU acceleration, please install Vulkan development libraries:"
-                print_info "    Ubuntu/Debian: sudo apt install libvulkan-dev spirv-headers vulkan-tools glslc || glslang-tools"
+                print_info "    Ubuntu/Debian: sudo apt install libvulkan-dev spirv-headers vulkan-tools glslc (or glslang-tools)"
                 print_info "    Fedora: sudo dnf install vulkan-loader-devel spirv-headers-devel vulkan-tools glslc patchelf"
                 print_info "    Arch: sudo pacman -S vulkan-headers spirv-headers vulkan-tools shaderc patchelf"
                 print_info "    openSUSE: sudo zypper install vulkan-devel spirv-headers vulkan-tools shaderc patchelf"

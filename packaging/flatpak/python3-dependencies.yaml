@@ -35,7 +35,11 @@ modules:
       # GGML_* SIMD option on and still compiles -mavx2 -mfma, dying the same
       # way on pre-Haswell CPUs (#957). Each option is pinned off for the
       # plain x86-64 baseline.
-      - PYWHISPERCPP_VERSION=1.5.1 NO_REPAIR=1 GGML_VULKAN=1 CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF" pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
+      # ggml's Vulkan shader generator logs a failed fork() and goes on without
+      # that shader, so a builder short of processes links a libggml-vulkan with
+      # undefined symbols. Each shader target runs up to 16 compilers; keep the
+      # number of targets in flight low.
+      - CMAKE_BUILD_PARALLEL_LEVEL=2 PYWHISPERCPP_VERSION=1.5.1 NO_REPAIR=1 GGML_VULKAN=1 CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF" pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
         --prefix=${FLATPAK_DEST} "pywhispercpp" --no-build-isolation
       # whisper.cpp installs its shared libraries next to the extension module.
       # Symlink them onto the default loader path so the extension resolves them
@@ -48,6 +52,9 @@ modules:
         find "${sitedir}" -maxdepth 2 \( -name 'libggml*.so*' -o -name 'libwhisper*.so*' \) \
           -exec ln -sf {} "${FLATPAK_DEST}/lib/" \;
         ls -l "${FLATPAK_DEST}/lib/" | grep -E 'libggml|libwhisper' || true
+      # Fail here, before the module is cached, if a library has missing symbols:
+      # available_engines() would hide the ImportError and drop whisper.cpp.
+      - python3 -c "from pywhispercpp.model import Model"
     sources:
       - &id002
         type: file

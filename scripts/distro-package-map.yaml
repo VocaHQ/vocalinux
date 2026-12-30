@@ -127,7 +127,10 @@ distributions:
     # cairo-devel is needed because the pinned pycairo builds from source.
     # gcc-c++/make compile the pywhispercpp sdist (the wheel SIGILLs on old CPUs)
     # and the evdev/PyAudio sdists; python3-devel only guarantees gcc.
-    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, spirv-headers-devel, glslc, patchelf, xclip, xsel, wl-clipboard]
+    system: [python3-pip, python3-gobject, gtk3, ibus-devel, gobject-introspection-devel, python3-devel, portaudio-devel, cairo-devel, python3-virtualenv, pkg-config, cmake, gcc-c++, make, wget, curl, unzip, vulkan-tools, vulkan-loader-devel, glslc, patchelf, xclip, xsel, wl-clipboard]
+    # Only the Vulkan build needs it, and Rocky/Alma/RHEL before 9.8 do not ship it;
+    # without it the installer falls back to a CPU build.
+    optional_system: [spirv-headers-devel]
     appindicator: [libayatana-appindicator-gtk3, libappindicator-gtk3]
     text_input:
       xdotool: [xdotool]

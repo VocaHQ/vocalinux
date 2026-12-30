@@ -226,6 +226,20 @@ def test_vulkan_build_maps_install_spirv_headers(distro: str, package: str) -> N
     """Without it the whisper.cpp Vulkan rebuild fails at configure time and
     install.sh quietly falls back to a CPU build."""
     distribution = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))["distributions"][distro]
-    # install.sh installs `system` everywhere and adds `vulkan` only on SUSE.
-    installed = distribution["system"] + (distribution["vulkan"] if distro == "suse" else [])
+    # install.sh installs `system` everywhere, adds `vulkan` only on SUSE, and
+    # adds `optional_system` where the package manager offers it.
+    installed = (
+        distribution["system"]
+        + (distribution["vulkan"] if distro == "suse" else [])
+        + distribution.get("optional_system", [])
+    )
     assert package in installed
+
+
+def test_spirv_headers_are_optional_on_the_rhel_family() -> None:
+    """Rocky, Alma and RHEL share the fedora map, and 9.7 ships no
+    spirv-headers-devel: a required package would stop the whole install
+    before the CPU fallback is reached."""
+    fedora = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))["distributions"]["fedora"]
+    assert "spirv-headers-devel" not in fedora["system"]
+    assert "spirv-headers-devel" in fedora["optional_system"]
