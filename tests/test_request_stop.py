@@ -630,7 +630,8 @@ def test_tray_start_after_stop_then_cancel_starts_at_once(rig: _Rig) -> None:
     TrayIndicator._external_stop(fake)
     assert rig.transcriber_started.wait(timeout=2.0)
     assert rig.manager.cancel_transcription() is True
-    assert session_a.capture_finished.is_set()
+    # The transcriber can start before the stopper has marked capture as finished.
+    assert session_a.capture_finished.wait(timeout=2.0)
     assert _returns_within(lambda: TrayIndicator._external_start(fake))
     assert rig.manager._session is not session_a
     assert rig.manager.state is RecognitionState.LISTENING
