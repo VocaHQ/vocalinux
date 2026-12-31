@@ -3731,6 +3731,16 @@ class SpeechRecognitionManager:
                         "dialog-warning",
                     )
                     return False
+            elif self.engine == "remote_api":
+                # No model to download: _init_remote_api rejected the server URL.
+                logger.warning("Cannot start recognition: Remote API server URL is not valid")
+                play_error_sound()
+                _show_notification(
+                    "Remote Server Not Set Up",
+                    "Open Settings and enter a server URL that starts with http:// or https://.",
+                    "dialog-warning",
+                )
+                return False
             else:
                 logger.warning(
                     "Cannot start recognition: model not downloaded. "
