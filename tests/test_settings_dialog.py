@@ -16,8 +16,8 @@ import sys
 import textwrap
 import time
 import unittest
-from types import SimpleNamespace
-from typing import Optional
+from types import ModuleType, SimpleNamespace
+from typing import Any, Iterator, Optional
 from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
@@ -1768,7 +1768,7 @@ class TestPasteLongTextPreference(unittest.TestCase):
 
 
 @pytest.fixture
-def history_settings_module():
+def history_settings_module() -> Iterator[ModuleType]:
     from test_model_missing_offer import _load
 
     # SettingsDialog's Gtk.Dialog base comes from settings_about; reload both.
@@ -1826,7 +1826,9 @@ def test_keep_history_on_does_not_ask(history_settings_module) -> None:
     dialog.config_manager.set.assert_called_once_with("history", "enabled", True)
 
 
-def _clear_through_tray(history, response=None):
+def _clear_through_tray(
+    history: Any, response: Optional[int] = None
+) -> tuple[MagicMock, MagicMock, Any]:
     """Route the dialog's clear callback through the tray's real confirmation."""
     from vocalinux.ui import tray_indicator
 
@@ -1849,7 +1851,9 @@ def _run_history_action(module, dialog, action, switch) -> None:
 
 
 @pytest.mark.parametrize("action", ["clear", "keep_history_off"])
-def test_cancel_keeps_history_that_failed_to_load(history_settings_module, tmp_path, action):
+def test_cancel_keeps_history_that_failed_to_load(
+    history_settings_module, tmp_path, action
+) -> None:
     from vocalinux.ui.transcription_history import TranscriptionHistory
 
     store = tmp_path / "history.jsonl"
@@ -1878,7 +1882,7 @@ def test_cancel_keeps_history_that_failed_to_load(history_settings_module, tmp_p
 @pytest.mark.parametrize("action", ["clear", "keep_history_off"])
 def test_empty_history_clears_without_asking(
     history_settings_module, tmp_path, action, store_content
-):
+) -> None:
     from vocalinux.ui.transcription_history import TranscriptionHistory
 
     store = tmp_path / "history.jsonl"
