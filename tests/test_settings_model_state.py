@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 import vocalinux.ui
-from vocalinux.common_types import RecognitionState
+from vocalinux.common_types import DownloadCancelledError, RecognitionState
 from vocalinux.utils.model_choice import FASTEST, priority_for_size
 
 
@@ -543,7 +543,20 @@ def test_download_path_resyncs_when_the_apply_reports_failure(settings_dialog, d
     dialog._save_selected_settings.assert_not_called()
 
 
-def test_download_path_resyncs_when_the_download_is_cancelled(settings_dialog, dialog_class):
+_DENIED = "[Errno 13] Permission denied: '/home/cancelled/.local/share/vocalinux/models'"
+
+
+@pytest.mark.parametrize(
+    "error, outcome",
+    [
+        (DownloadCancelledError("Download cancelled"), (False, "", True)),
+        # The word in a path is not a cancel: keep the cause and show "Failed".
+        (PermissionError(_DENIED), (False, _DENIED)),
+    ],
+)
+def test_download_path_resyncs_when_the_download_is_cancelled(
+    settings_dialog, dialog_class, error, outcome
+):
     """Cancelling the modal leaves the config alone, so the combo must follow."""
     dialog = _dialog_stub()
     dialog.get_selected_settings.return_value = {
@@ -551,7 +564,7 @@ def test_download_path_resyncs_when_the_download_is_cancelled(settings_dialog, d
         "model_size": "small",
         "language": "auto",
     }
-    dialog._apply_settings_internal.side_effect = RuntimeError("Download cancelled")
+    dialog._apply_settings_internal.side_effect = error
     idle_calls = []
 
     with (
@@ -564,7 +577,7 @@ def test_download_path_resyncs_when_the_download_is_cancelled(settings_dialog, d
 
     modal = modal_class.return_value
     assert (dialog._idle_drop_staged_model_spec_and_resync, ()) in idle_calls
-    assert (modal.set_complete, (False, "Download cancelled")) in idle_calls
+    assert (modal.set_complete, outcome) in idle_calls
 
 
 def test_modal_close_resyncs_an_engine_that_never_applied(settings_dialog, dialog_class):

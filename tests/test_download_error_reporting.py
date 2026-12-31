@@ -1,10 +1,13 @@
 """Tests for reporting failed model downloads instead of swallowing them."""
 
 import importlib
+import logging
 import sys
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+from vocalinux.common_types import DownloadCancelledError
 
 
 def _load_settings_dialog():
@@ -58,6 +61,29 @@ def test_download_threads_get_the_failure():
 
     with pytest.raises(RuntimeError, match="Download cancelled"):
         SettingsDialog._apply_settings_internal(dialog, {"engine": "vosk"}, raise_errors=True)
+
+
+@pytest.mark.parametrize(
+    "error, level",
+    [
+        (DownloadCancelledError("Download cancelled"), logging.INFO),
+        (RuntimeError("boom"), logging.ERROR),
+    ],
+)
+def test_a_cancelled_download_is_logged_as_info_not_error(caplog, error, level):
+    """Cancelling is not a failure: no ERROR and no traceback in the log."""
+    dialog = _dialog_stub()
+    dialog.speech_engine.reconfigure.side_effect = error
+
+    with caplog.at_level(logging.INFO), pytest.raises(type(error)):
+        SettingsDialog._apply_settings_internal(dialog, {"engine": "vosk"}, raise_errors=True)
+
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    if level == logging.ERROR:
+        assert len(errors) == 1 and errors[0].exc_info is not None
+    else:
+        assert errors == []
+        assert any("cancelled" in r.getMessage() for r in caplog.records)
 
 
 def test_no_gtk_dialog_is_built_when_errors_are_raised():

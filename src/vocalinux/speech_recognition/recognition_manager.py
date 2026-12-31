@@ -51,7 +51,7 @@ from ..audio.capture import (  # noqa: F401  (re-exported for compatibility)
 )
 from ..audio.pipewire import PipeWireCaptureSource, is_pipewire_device
 from ..audio.playback_ducker import default_dictation_duck_session, duck_delay_seconds
-from ..common_types import RecognitionState
+from ..common_types import DownloadCancelledError, RecognitionState
 from ..ui.audio_feedback import play_error_sound, play_start_sound, play_stop_sound
 from ..ui.config_manager import (
     DEFAULT_MAX_SEGMENT_SECONDS,
@@ -1470,7 +1470,8 @@ class SpeechRecognitionManager:
                 ) from e
             raise RuntimeError(f"Failed to download faster-whisper model: {e}") from e
         except (ChecksumError, OSError, RuntimeError, ValueError) as e:
-            logger.error(f"An error occurred during faster-whisper model download: {e}")
+            if not isinstance(e, DownloadCancelledError):  # already logged at INFO
+                logger.error(f"An error occurred during faster-whisper model download: {e}")
             if temp_file and os.path.exists(temp_file):
                 os.remove(temp_file)
             raise
@@ -2364,7 +2365,8 @@ class SpeechRecognitionManager:
                 ) from e
             raise RuntimeError(f"Failed to download Parakeet model: {e}") from e
         except (ChecksumError, OSError, RuntimeError, ValueError) as e:
-            logger.error(f"An error occurred during Parakeet model download: {e}")
+            if not isinstance(e, DownloadCancelledError):  # already logged at INFO
+                logger.error(f"An error occurred during Parakeet model download: {e}")
             if temp_file and os.path.exists(temp_file):
                 os.remove(temp_file)
             raise
@@ -2984,7 +2986,7 @@ class SpeechRecognitionManager:
                 if late is not None:
                     late.close()
                 logger.info("Download cancelled by user")
-                raise RuntimeError("Download cancelled")
+                raise DownloadCancelledError("Download cancelled")
             opener.join(self._DOWNLOAD_CANCEL_POLL_SECONDS)
         self._download_openers.discard(opener)
 
@@ -3018,7 +3020,7 @@ class SpeechRecognitionManager:
                     f.close()
                     if os.path.exists(dest_path):
                         os.remove(dest_path)
-                    raise RuntimeError("Download cancelled")
+                    raise DownloadCancelledError("Download cancelled")
 
                 if not data:
                     continue
@@ -3145,7 +3147,8 @@ class SpeechRecognitionManager:
                 ) from e
             raise RuntimeError(f"Failed to download whisper.cpp model: {e}") from e
         except (ChecksumError, OSError, RuntimeError, ValueError) as e:
-            logger.error(f"An error occurred during whisper.cpp model download: {e}")
+            if not isinstance(e, DownloadCancelledError):  # already logged at INFO
+                logger.error(f"An error occurred during whisper.cpp model download: {e}")
             if os.path.exists(temp_file):
                 os.remove(temp_file)
             raise
@@ -3306,7 +3309,8 @@ class SpeechRecognitionManager:
             self._discard_vosk_scratch(zip_path, model_name)
             raise RuntimeError("Downloaded VOSK model file is corrupted.")
         except (ChecksumError, OSError, RuntimeError, ValueError) as e:
-            logger.error(f"An error occurred during VOSK model download/extraction: {e}")
+            if not isinstance(e, DownloadCancelledError):  # already logged at INFO
+                logger.error(f"An error occurred during VOSK model download/extraction: {e}")
             self._discard_vosk_scratch(zip_path, model_name)
             raise
 
@@ -5184,12 +5188,12 @@ class SpeechRecognitionManager:
         # that the previous initializer is still allowed to finish writing.
         while True:
             if self._download_claim.locked() and self._download_cancelled:
-                raise RuntimeError("Download cancelled")
+                raise DownloadCancelledError("Download cancelled")
             if self._model_lock.acquire(timeout=0.1):
                 break
         try:
             if self._download_claim.locked() and self._download_cancelled:
-                raise RuntimeError("Download cancelled")
+                raise DownloadCancelledError("Download cancelled")
         finally:
             self._model_lock.release()
 
@@ -5465,7 +5469,7 @@ class SpeechRecognitionManager:
             self._restore_reconfigure_state(previous)
             self.command_processor.set_language(self.language)
             self._defer_download = old_defer
-            raise RuntimeError("Download cancelled")
+            raise DownloadCancelledError("Download cancelled")
 
     def _settle_reconfigure_lifecycle(
         self,

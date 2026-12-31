@@ -56,7 +56,12 @@ from gi.repository import GdkPixbuf, Gio, GLib, GObject, Gtk
 
 # Import local modules - Use protocols to avoid circular imports
 from ..auto_pause_monitor import DEFAULT_POLL_INTERVAL_SECONDS, AutoPauseMonitor
-from ..common_types import RecognitionState, SpeechRecognitionManagerProtocol, TextInjectorProtocol
+from ..common_types import (
+    DownloadCancelledError,
+    RecognitionState,
+    SpeechRecognitionManagerProtocol,
+    TextInjectorProtocol,
+)
 from ..dbus_service import VocalinuxDBusService
 from ..gateway_embed import GatewayStatus, get_gateway_embed_manager
 from ..model_keepalive import DEFAULT_IDLE_TIMEOUT_SECONDS, ModelKeepAlive
@@ -1321,11 +1326,12 @@ class TrayIndicator:
                 self.speech_engine.set_download_progress_callback(on_progress)
                 self.speech_engine.download_whispercpp_model(TDRZ_MODEL)
             except Exception as error:
-                logger.error("TinyDiarize download failed: %s", error, exc_info=True)
-                message = (
-                    "Download cancelled" if "cancelled" in str(error).lower() else str(error)[:100]
-                )
-                GLib.idle_add(dialog.set_complete, False, message)
+                cancelled = isinstance(error, DownloadCancelledError)
+                if cancelled:
+                    logger.info("TinyDiarize download cancelled")
+                else:
+                    logger.error("TinyDiarize download failed: %s", error, exc_info=True)
+                GLib.idle_add(dialog.set_complete, False, str(error)[:100], cancelled)
                 return
             finally:
                 GLib.source_remove(cancel_check_id)

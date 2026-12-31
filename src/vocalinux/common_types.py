@@ -7,6 +7,10 @@ from enum import Enum, auto
 from typing import Any, Callable, Iterable, Optional, Protocol, runtime_checkable  # noqa: F401
 
 
+class DownloadCancelledError(RuntimeError):
+    """The user cancelled a model download: an outcome, not a failure."""
+
+
 class RecognitionState(Enum):
     """Enum representing the state of the speech recognition system."""
 
