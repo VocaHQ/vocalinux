@@ -32,6 +32,7 @@ from .ibus_engine import (
     is_ibus_available,
     is_ibus_daemon_running,
 )
+from .portal_keymap import GdkKeymapWatcher, KeyStep, kde_layout_index, plan_text
 from .remote_desktop_portal import (
     KEYSYM_BACKSPACE,
     RemoteDesktopPortal,
@@ -208,6 +209,8 @@ class TextInjector:
         """
         self._ibus_injector: Optional[IBusTextInjector] = None
         self._portal: Optional[RemoteDesktopPortal] = None
+        self._keymap_watcher: Optional[GdkKeymapWatcher] = None
+        self._start_keymap_watcher()
         self._backend_pin: Tuple[str, Optional[str]] = ("auto", None)
         self.environment = self._detect_environment()
         self._session_environment = self.environment
@@ -303,6 +306,10 @@ class TextInjector:
                 logger.info("Closing RemoteDesktop portal session")
                 portal.close()
                 self._portal = None
+            watcher = getattr(self, "_keymap_watcher", None)
+            if watcher is not None:
+                watcher.stop()
+                self._keymap_watcher = None
             self._ibus_ready = False
 
     def _probe_wtype_support(self) -> subprocess.CompletedProcess:
@@ -1162,6 +1169,44 @@ class TextInjector:
             self.environment = DesktopEnvironment.WAYLAND
         logger.info(log_message, *args)
 
+    def _start_keymap_watcher(self) -> None:
+        """Track the Wayland keymap for portal keycode typing (Plasma only).
+
+        Runs on the GTK thread that constructs the injector; Gdk is touched
+        only from the main loop the watcher schedules itself on.
+        """
+        self._keymap_watcher = None
+        if _is_kde_plasma_session():
+            self._keymap_watcher = GdkKeymapWatcher()
+            self._keymap_watcher.start()
+
+    def _portal_keycode_plan(self, text: str) -> Optional[List[Optional[KeyStep]]]:
+        """Keycode steps for ``text`` on Plasma Wayland, or None for keysyms.
+
+        KWin's input method sees a keysym's key before its modifier, so on
+        Plasma characters are typed as keycodes with real Shift/AltGr presses
+        from the live keymap. Characters without a verified key keep keysyms.
+        """
+        watcher = getattr(self, "_keymap_watcher", None)
+        if watcher is None or watcher.snapshot is None or not _is_kde_plasma_session():
+            return None
+        snapshot = watcher.snapshot
+        group = None
+        if len(snapshot.groups) > 1:
+            group = kde_layout_index()
+            if watcher.snapshot is not snapshot:
+                # The keymap changed during the query: the index may not match.
+                group = None
+        plan = plan_text(snapshot, text, group)
+        logger.debug(
+            "Portal keycode plan: %d/%d characters as keycodes (group %s of %d)",
+            sum(step is not None for step in plan),
+            len(plan),
+            group,
+            len(snapshot.groups),
+        )
+        return plan
+
     def _try_inject_with_portal(self, text: str) -> Tuple[bool, Optional[str]]:
         """Send text through the RemoteDesktop portal.
 
@@ -1176,7 +1221,10 @@ class TextInjector:
         if portal is None:
             return False, text
         try:
-            return bool(portal.inject_text(text)), ""
+            plan = self._portal_keycode_plan(text)
+            if plan is None:
+                return bool(portal.inject_text(text)), ""
+            return bool(portal.inject_text(text, plan)), ""
         except RemoteDesktopPortalError as e:
             logger.warning(f"RemoteDesktop portal injection failed: {e}")
             if e.delivered is None:

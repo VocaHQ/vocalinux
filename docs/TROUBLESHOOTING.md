@@ -110,6 +110,14 @@ sudo dnf install ibus
 sudo pacman -S ibus
 ```
 
+**KDE Plasma Wayland, RemoteDesktop portal (Flatpak, Snap, no ydotool):** with a KWin virtual keyboard or input method active (Fedora KDE enables plasma-keyboard by default), typing characters as keysyms came out as `aBC` for `Abc`, lost AltGr letters such as `ż` or `@`, and left Shift held for the real keyboard. On Plasma, Vocalinux now reads the keyboard layout from the Wayland session and types each character it finds there as a key with real Shift/AltGr presses, pausing 20 ms after each press and release of those modifiers. This makes the problem much rarer on the setups tested but does not remove it: the input method still reports modifier state on its own schedule, so under heavy load Shift can occasionally still apply to the wrong character or stay held. The pauses add about 40 ms per character that needs Shift or AltGr (about 4 s for 100 capital letters). With `--debug` the log shows `Portal keycode typing ready` and, per injection, how many characters were typed as keycodes. Known limits:
+
+- Caps Lock left on inverts the case of letters typed this way.
+- A character not reachable directly in the current layout (another script, emoji, dead keys or Compose) is still sent as a keysym and can still be lost under an input method.
+- With several layouts, characters that differ between them fall back to keysyms when the active layout cannot be read (for example inside a Flatpak).
+- A physically held AltGr or Shift changes what the key types; Vocalinux waits for them only when it can read input devices.
+- If GTK runs through XWayland (`GDK_BACKEND=x11`) the keysym path is used unchanged.
+
 Compositor-specific notes: [DISTRO_COMPATIBILITY.md](DISTRO_COMPATIBILITY.md).
 
 ## Model download fails
