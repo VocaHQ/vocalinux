@@ -64,6 +64,14 @@ class RemoteDesktopPortalError(RuntimeError):
         self.delivered = delivered
 
 
+class RemoteDesktopPortalSettleInterrupted(RemoteDesktopPortalError):
+    """Every key event and release was sent; only the final pause was cut short.
+
+    Not a portal failure: no key is held, nothing may be replayed, and the
+    backend still works. Delivery to the focused window is not confirmed.
+    """
+
+
 _DESKTOP_BUS_NAME = "org.freedesktop.portal.Desktop"
 _DESKTOP_OBJECT_PATH = "/org/freedesktop/portal/desktop"
 _REMOTE_DESKTOP_IFACE = "org.freedesktop.portal.RemoteDesktop"
@@ -102,6 +110,12 @@ _KEY_RELEASE_TIMEOUT_MS = 500
 # shortcut: a fixed wait, not a barrier -- under heavier load the echo can come
 # later; replace it with real ordering from KWin/the input method once one exists.
 _MODIFIER_SETTLE_S = 0.020
+# Pause once after the last event of an injection that typed keycodes, before
+# reporting success: KWin and its input method can still be delivering the tail
+# (61 ms seen under load), and a real key typed meanwhile lands inside the text.
+# shortcut: a fixed wait, not a barrier -- nothing confirms delivery to the
+# target; replace it with compositor/input-method ordering once one exists.
+_FINAL_SETTLE_S = 0.100
 
 # XKB keysym values (X11/keysymdef.h minus the XK_ prefix). Only names used by
 # ActionHandler._SHORTCUT_ACTIONS or the injector's own key paths are listed.
@@ -430,6 +444,8 @@ class RemoteDesktopPortal:
             # A job that never reported back may still have delivered part of
             # the request before noticing the cancel -- None marks that count
             # as unknowable so the caller does not replay delivered input.
+            if isinstance(error, RemoteDesktopPortalSettleInterrupted):
+                raise error
             delivered = getattr(error, "delivered", 0) if error is not None else None
             raise RemoteDesktopPortalError("Timed out waiting for the portal", delivered=delivered)
         if "error" in box:
@@ -743,6 +759,24 @@ class RemoteDesktopPortal:
         """
         time.sleep(_MODIFIER_SETTLE_S if cleanup else self._job_time_left(_MODIFIER_SETTLE_S))
 
+    def _settle_tail(self) -> None:
+        """Wait ``_FINAL_SETTLE_S`` after the last keycode event, before success.
+
+        The full pause must fit in the job's deadline: a wait cut short is not
+        a settled tail, so it raises instead. Every character is already sent
+        and no key is held, so the caller's error keeps that delivered count
+        and its type tells the caller the portal itself did not fail.
+        """
+        if self._job_time_left(_FINAL_SETTLE_S) < _FINAL_SETTLE_S:
+            raise RemoteDesktopPortalSettleInterrupted(
+                "Portal job deadline left no time for the final pause"
+            )
+        time.sleep(_FINAL_SETTLE_S)
+        try:
+            self._check_job_aborted()
+        except RemoteDesktopPortalError as e:
+            raise RemoteDesktopPortalSettleInterrupted(f"{e} during the final pause") from e
+
     def _release_keycodes(self, held: List[int], modifiers: Sequence[int]) -> bool:
         """Bounded release of keys this job pressed, even after cancellation.
 
@@ -780,6 +814,7 @@ class RemoteDesktopPortal:
     ) -> None:
         self._ensure_session()
         delivered = 0
+        typed_keycodes = False
         try:
             for index, char in enumerate(text):
                 keysym = char_to_keysym(char)
@@ -809,10 +844,13 @@ class RemoteDesktopPortal:
                                 f"{e}; a modifier may still be held", delivered=None
                             ) from e
                         raise
+                    typed_keycodes = True
                     continue
                 self._notify_key_state(keysym, _KEY_PRESSED)
                 delivered = index + 1
                 self._notify_key_state(keysym, _KEY_RELEASED)
+            if typed_keycodes:
+                self._settle_tail()
         except RemoteDesktopPortalError as e:
             # None (a modifier may be held) stays None: nothing is safe to replay.
             if e.delivered is not None:

@@ -37,6 +37,7 @@ from .remote_desktop_portal import (
     KEYSYM_BACKSPACE,
     RemoteDesktopPortal,
     RemoteDesktopPortalError,
+    RemoteDesktopPortalSettleInterrupted,
 )
 
 _PORTAL_SUBMIT_TIMEOUT_S = 195.0  # portal's _START_TIMEOUT_S + _REQUEST_TIMEOUT_S
@@ -1225,6 +1226,14 @@ class TextInjector:
             if plan is None:
                 return bool(portal.inject_text(text)), ""
             return bool(portal.inject_text(text, plan)), ""
+        except RemoteDesktopPortalSettleInterrupted as e:
+            # Every key was sent and released; only the wait after them was cut
+            # short. The portal did not fail: keep it and replay nothing.
+            logger.warning(
+                f"RemoteDesktop portal sent every key, but the final pause was cut short "
+                f"({e}); delivery to the window is not confirmed"
+            )
+            return True, ""
         except RemoteDesktopPortalError as e:
             logger.warning(f"RemoteDesktop portal injection failed: {e}")
             if e.delivered is None:

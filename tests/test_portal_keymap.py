@@ -159,6 +159,10 @@ class TestBuildSnapshot:
     def test_empty_keymap_has_no_snapshot(self) -> None:
         assert build_snapshot(_translator([{}]), _keyval_to_unicode) is None
 
+    def test_modifier_masks_are_gdk_shift_and_mod5(self) -> None:
+        # Passed to Gdk.Keymap.translate_keyboard_state: GDK_SHIFT_MASK, GDK_MOD5_MASK.
+        assert (pk.SHIFT_MASK, pk.LEVEL3_MASK) == (0x1, 0x80)
+
 
 RU: Group = {
     16: [0x6CA, 0x6EA],  # й Й
@@ -187,6 +191,17 @@ class TestGroups:
         snap = _snapshot(US, RU)
         assert plan_text(snap, "q ", 5) == plan_text(snap, "q ", None)
         assert plan_text(snap, "q ", -1) == plan_text(snap, "q ", None)
+        # A negative index must not pick a group by Python indexing.
+        assert plan_text(snap, "й", -1) == [None]
+
+    def test_modifier_key_must_be_that_modifier_in_every_group(self) -> None:
+        # Left Shift is remapped in the second group; only Right Shift is safe.
+        us = dict(US)
+        us[54] = [0xFFE2]
+        ru = dict(RU)
+        ru[42] = [ord("<"), ord(">")]
+        ru[54] = [0xFFE2]
+        assert _snapshot(us, ru).shift == 54
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +335,41 @@ class TestGdkKeymapWatcher:
         glib.idle_add.call_args[0][0]()
         assert watcher.snapshot is None
         assert keymap.handlers == {}
+
+    def test_failed_rebuild_drops_the_stale_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        keymap = _FakeKeymap([US])
+        gdk, glib = _fake_gi(keymap)
+        monkeypatch.setattr(pk, "_load_gi", lambda: (gdk, glib))
+        watcher = GdkKeymapWatcher()
+        watcher.start()
+        glib.idle_add.call_args[0][0]()
+        assert watcher.snapshot is not None
+
+        def _broken(*_args: Any) -> Tuple[Any, ...]:
+            raise RuntimeError("keymap gone")
+
+        monkeypatch.setattr(keymap, "translate_keyboard_state", _broken)
+        keymap.emit_keys_changed()
+        # An old layout would type wrong characters; keysyms are the safe fallback.
+        assert watcher.snapshot is None
+
+    def test_stop_during_rebuild_publishes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        keymap = _FakeKeymap([US])
+        gdk, glib = _fake_gi(keymap)
+        monkeypatch.setattr(pk, "_load_gi", lambda: (gdk, glib))
+        watcher = GdkKeymapWatcher()
+        watcher.start()
+        glib.idle_add.call_args[0][0]()
+        translate = keymap.translate_keyboard_state
+
+        def _stop_mid_rebuild(*args: Any) -> Tuple[Any, ...]:
+            if not watcher._stopped:
+                watcher.stop()
+            return translate(*args)
+
+        monkeypatch.setattr(keymap, "translate_keyboard_state", _stop_mid_rebuild)
+        keymap.emit_keys_changed()
+        assert watcher.snapshot is None
 
     def test_missing_gi_leaves_watcher_inert(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom() -> Tuple[Any, Any]:
