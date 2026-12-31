@@ -224,6 +224,7 @@ class TrayIndicator:
         # than reapplying a disable_internal_hotkey setting D-Bus cannot serve.
         self._external_activation_unavailable = False
         self._history_menu_item = None
+        self._history_separator = None
 
         # Refresh the history submenu whenever the history changes. The change
         # callback fires on the recognition thread, so marshal onto the GTK
@@ -552,6 +553,7 @@ class TrayIndicator:
         self.transcription_history.set_max_items(max_items)
         self.transcription_history.set_enabled(enabled)
         self.transcription_history.set_persist(persist)
+        self._set_history_menu_visible(enabled)
 
     def _stop_language_shortcut_managers(self) -> None:
         """Stop every per-language listener and drop the managers."""
@@ -675,12 +677,17 @@ class TrayIndicator:
         self._add_menu_item("Transcribe Audio File\u2026", self._on_transcribe_file_clicked)
         self._add_menu_separator()
 
-        # Recent snippets submenu (only when history is enabled)
-        if self.transcription_history is not None and self.transcription_history.enabled:
+        # Recent snippets submenu: always built and shown only while history is
+        # enabled, so toggling history in Settings needs no restart.
+        if self.transcription_history is not None:
             self._history_menu_item = Gtk.MenuItem.new_with_label("Recent Snippets")
             self.menu.append(self._history_menu_item)
             self._refresh_history_menu()
-            self._add_menu_separator()
+            self._history_separator = Gtk.SeparatorMenuItem()
+            self.menu.append(self._history_separator)
+            for item in (self._history_menu_item, self._history_separator):
+                item.set_no_show_all(True)
+                item.set_visible(self.transcription_history.enabled)
 
         if self.dictation_pad is not None:
             self._add_menu_item("Dictation Pad", self._on_dictation_pad_clicked)
@@ -1470,6 +1477,13 @@ class TrayIndicator:
             return
         item.set_sensitive(visible)
         item.set_visible(visible)
+        self._sync_indicator_menu()
+
+    def _set_history_menu_visible(self, visible: bool) -> None:
+        if self._history_menu_item is None:
+            return
+        self._history_menu_item.set_visible(visible)
+        self._history_separator.set_visible(visible)
         self._sync_indicator_menu()
 
     def _on_start_clicked(self, widget: Any) -> None:
