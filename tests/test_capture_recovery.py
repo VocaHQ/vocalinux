@@ -385,3 +385,107 @@ def test_successful_reopen_updates_identity_for_a_later_stall(
     for stream in streams:
         stream.close.assert_called_once()
     audio.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("entry", "error", "expected_name"),
+    [
+        # Opening a source that is gone: the name comes from the saved setting.
+        ("open", IOError("PipeWire source is no longer available"), "System audio: Saved Mix"),
+        # Source removed mid-dictation: pw-record exits before poll() has a code.
+        (
+            "read_chunk",
+            IOError("pw-record stopped streaming (exit status None)"),
+            "Webcam (hw:1,0)",
+        ),
+    ],
+    ids=["open", "read_chunk"],
+)
+def test_capture_failure_notifies_once_with_input_name_and_settings_path(
+    manager: rm.SpeechRecognitionManager,
+    source: Mock,
+    entry: str,
+    error: Exception,
+    expected_name: str,
+) -> None:
+    if entry == "open":
+        source.resolved_device_name = None
+        source.source = None
+        source.device_name = "System audio: Saved Mix"
+    getattr(source, entry).side_effect = error
+    manager._record_audio()
+    rm.play_error_sound.assert_called_once()
+    rm._show_notification.assert_called_once()
+    title, message = rm._show_notification.call_args.args[:2]
+    assert title == "Audio Capture Failed"
+    assert f"\u201c{expected_name}\u201d" in message
+    assert "Settings → Audio → Input Device" in message
+    assert str(error) not in message
+    assert "exit status" not in message
+    assert not manager.should_record
+
+
+def test_failure_reported_after_session_cancel_is_not_notified(
+    manager: rm.SpeechRecognitionManager,
+) -> None:
+    session = manager._session
+    session.cancel.set()
+    manager._report_capture_failure(session, IOError("Device unavailable"))
+    rm.play_error_sound.assert_not_called()
+    rm._show_notification.assert_not_called()
+
+
+def test_buffer_overflow_during_model_reload_does_not_blame_the_input(
+    manager: rm.SpeechRecognitionManager, source: Mock
+) -> None:
+    source.read_chunk.return_value = b"\xe8\x03" * 1024
+    manager._reload_pending = True
+    manager._max_buffer_size = 0
+    manager._record_audio()
+    rm.play_error_sound.assert_called_once()
+    rm._show_notification.assert_not_called()
+    assert not manager.should_record
+
+
+def test_audio_init_failure_names_the_saved_input(
+    manager: rm.SpeechRecognitionManager, source: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source.requires_pyaudio = True
+    source.resolved_device_name = None
+    source.source = None
+    source.device_name = "USB Mic"
+    pyaudio = Mock()
+    pyaudio.PyAudio.side_effect = OSError("PortAudio could not be initialized")
+    monkeypatch.setitem(sys.modules, "pyaudio", pyaudio)
+    manager._record_audio()
+    source.open.assert_not_called()
+    title, message = rm._show_notification.call_args.args[:2]
+    assert title == "Audio Capture Failed"
+    assert "\u201cUSB Mic\u201d" in message
+
+
+def test_input_name_is_escaped_for_notification_markup(
+    manager: rm.SpeechRecognitionManager, source: Mock
+) -> None:
+    source.resolved_device_name = '<b>Desk</b> & Co\'s "Mix"'
+    source.read_chunk.side_effect = IOError("pw-record stopped streaming (exit status 1)")
+    manager._record_audio()
+    message = rm._show_notification.call_args.args[1]
+    # Quotes stay literal: GNOME would show an escaped apostrophe as code.
+    assert '\u201c&lt;b&gt;Desk&lt;/b&gt; &amp; Co\'s "Mix"\u201d' in message
+
+
+def test_failure_soon_after_a_reopen_names_the_reopened_input(
+    manager: rm.SpeechRecognitionManager, source: Mock
+) -> None:
+    source.read_chunk.side_effect = [IOError("old device lost"), IOError("new device lost")]
+
+    def reopen(*_args: object, **_kwargs: object) -> bool:
+        source.resolved_device_name = "New microphone"
+        return True
+
+    source.reopen.side_effect = reopen
+    manager._record_audio()
+    source.reopen.assert_called_once()  # The second error falls inside the 5 s throttle.
+    message = rm._show_notification.call_args.args[1]
+    assert "\u201cNew microphone\u201d" in message

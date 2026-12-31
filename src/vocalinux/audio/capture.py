@@ -1094,6 +1094,9 @@ class PortAudioCaptureSource:
             self.resolved_device_name = device_info.get("name")
         except (IOError, OSError):
             logger.warning(f"Could not get info for device index {resolved_device_index}")
+        if pulse_source is not None:
+            # PULSE_SOURCE redirects the default device; name what is recorded.
+            self.resolved_device_name = pulse_source.display_name
 
         if negotiated_stream is not None:
             self.stream = negotiated_stream
@@ -1240,9 +1243,11 @@ class PortAudioCaptureSource:
 
             if test_data:
                 self.stream = new_stream
-                self.resolved_device_name = _get_device_info_safe(
-                    audio_instance, resolved_device_index
-                ).get("name")
+                self.resolved_device_name = (
+                    pulse_source.display_name
+                    if pulse_source
+                    else _get_device_info_safe(audio_instance, resolved_device_index).get("name")
+                )
                 logger.info("Audio reconnection successful")
                 return True
             else:

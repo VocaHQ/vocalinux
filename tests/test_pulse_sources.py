@@ -434,9 +434,15 @@ class TestCaptureIntegration:
         assert devices == [(PULSE_INDEX_BASE, "Yeti", False)]
 
     def _open_recording_env(
-        self, device_index: int, device_name: str, sources: List[PulseSource]
+        self,
+        device_index: int,
+        device_name: str,
+        sources: List[PulseSource],
+        metadata_error: bool = False,
     ) -> Tuple[Dict[str, object], Optional[str]]:
         mock_audio, mock_pyaudio = _pyaudio_with_one_mic()
+        if metadata_error:
+            mock_audio.get_default_input_device_info.side_effect = OSError("no device info")
         seen: Dict[str, object] = {}
 
         def fake_open(audio: Any, index: Optional[int]) -> Tuple[int, int, MagicMock]:
@@ -453,17 +459,39 @@ class TestCaptureIntegration:
             os.environ.pop(PULSE_SOURCE_ENV, None)
             capture = PortAudioCaptureSource(device_index=device_index, device_name=device_name)
             capture.open(mock_audio)
+            seen["name"] = capture.resolved_device_name
             leaked = os.environ.get(PULSE_SOURCE_ENV)
         return seen, leaked
 
-    def test_open_routes_the_default_device_to_the_chosen_source(self) -> None:
-        seen, leaked = self._open_recording_env(PULSE_INDEX_BASE - 1, "Yeti", self.sources)
-        assert seen == {"index": None, "env": "mic_b"}
+    # Settings saves the server name (mic_b); the notification needs the label.
+    @pytest.mark.parametrize("metadata_error", [False, True], ids=["info", "info-oserror"])
+    def test_open_routes_the_default_device_to_the_chosen_source(
+        self, metadata_error: bool
+    ) -> None:
+        seen, leaked = self._open_recording_env(
+            PULSE_INDEX_BASE - 1, "mic_b", self.sources, metadata_error
+        )
+        assert seen == {"index": None, "env": "mic_b", "name": "Yeti"}
         assert leaked is None
+
+    def test_reopen_names_the_chosen_source(self) -> None:
+        mock_audio, mock_pyaudio = _pyaudio_with_one_mic()
+        with (
+            patch.dict(sys.modules, {"pyaudio": mock_pyaudio}),
+            patch("vocalinux.audio.pulse_sources.get_pulse_sources", return_value=self.sources),
+            patch(
+                "vocalinux.audio.capture._open_capture_stream",
+                return_value=(1, 16000, MagicMock()),
+            ),
+            patch("vocalinux.audio.capture._read_frames_bounded", return_value=b"\x00\x10"),
+        ):
+            capture = PortAudioCaptureSource(device_index=PULSE_INDEX_BASE - 1, device_name="mic_b")
+            assert capture.reopen(mock_audio)
+        assert capture.resolved_device_name == "Yeti"
 
     def test_open_falls_back_to_default_when_the_source_is_gone(self) -> None:
         seen, leaked = self._open_recording_env(PULSE_INDEX_BASE, "Unplugged", self.sources)
-        assert seen == {"index": None, "env": None}
+        assert seen == {"index": None, "env": None, "name": "default"}
         assert leaked is None
 
     def test_portaudio_selection_is_untouched(self) -> None:
