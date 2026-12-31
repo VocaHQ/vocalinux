@@ -1426,6 +1426,37 @@ class TestTrayIndicator(unittest.TestCase):
         history.add("live snippet")
         self.assertTrue(tray._history_menu_item.set_submenu.called)
 
+    def test_history_toggle_shows_and_hides_recent_snippets_without_restart(self) -> None:
+        from vocalinux.ui.transcription_history import TranscriptionHistory
+        from vocalinux.ui.tray_indicator import TrayIndicator
+
+        history = TranscriptionHistory(enabled=False)
+        # Fresh mocks per widget so the history item's calls are its own.
+        with (
+            patch.object(mock_gtk.MenuItem, "new_with_label", side_effect=lambda _: MagicMock()),
+            patch.object(mock_gtk, "SeparatorMenuItem", side_effect=lambda: MagicMock()),
+        ):
+            tray = TrayIndicator(
+                speech_engine=self.mock_speech_engine,
+                text_injector=self.mock_text_injector,
+                transcription_history=history,
+            )
+        item = tray._history_menu_item
+        # Built even with history off, so enabling it later needs no restart.
+        self.assertIsNotNone(item)
+        separator = tray._history_separator
+        item.set_no_show_all.assert_called_once_with(True)
+        item.set_visible.assert_called_once_with(False)
+        separator.set_visible.assert_called_once_with(False)
+
+        for enabled in (True, False):
+            tray.config_manager.get_bool.side_effect = None
+            tray.config_manager.get_bool.return_value = enabled
+            tray._apply_history_settings()
+            self.assertEqual(history.enabled, enabled)
+            item.set_visible.assert_called_with(enabled)
+            separator.set_visible.assert_called_with(enabled)
+
 
 class TestTrayIndicatorFlatpakIcons(unittest.TestCase):
     """Tray icon names must adapt to the Flatpak runtime.
