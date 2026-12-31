@@ -784,6 +784,33 @@ def test_pending_stop_event_is_none_on_the_thread_running_the_stop(rig: _Rig) ->
     assert seen == [(None, rig.stop_threads[0])]
 
 
+def test_pending_stop_event_does_not_wait_for_the_lifecycle_lock(rig: _Rig) -> None:
+    """A start holding the lock while it reloads the model must not stall Quit."""
+    rig.start()
+    session = rig.manager._session
+    assert rig.manager.request_stop() is True
+    assert rig.transcriber_started.wait(timeout=2.0)
+    locked, unlock = threading.Event(), threading.Event()
+
+    def hold_lock() -> None:
+        with rig.manager._lifecycle_lock:
+            locked.set()
+            unlock.wait(timeout=5.0)
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert locked.wait(timeout=2.0)
+    seen: list[Optional[threading.Event]] = []
+    try:
+        assert _returns_within(lambda: seen.append(rig.manager.pending_stop_event()))
+    finally:
+        unlock.set()
+        holder.join(timeout=2.0)
+    assert seen == [session.stop_complete]
+    rig.release_transcriber.set()
+    rig.join_all()
+
+
 def test_tray_quit_gives_up_waiting_for_a_stuck_stop(
     rig: _Rig, caplog: pytest.LogCaptureFixture
 ) -> None:

@@ -3925,14 +3925,18 @@ class SpeechRecognitionManager:
         delivered: after a timed-out join the session can still be PROCESSING.
         Never returns the event of a Stop running on the calling thread, which
         would wait on itself.
+
+        Reads without the lifecycle lock: a start holds it through a model
+        reload, and Quit on the GTK loop must not wait for that. request_stop()
+        clears stop_requested only after its stop returns, and stop_owner is
+        never cleared, so a read racing a finishing Stop gets its set event.
         """
-        with self._lifecycle_lock:
-            session = self._session
-            if session.stop_complete.is_set() or session.stop_owner is threading.current_thread():
-                return None
-            if session.stop_requested or session.stop_owner is not None:
-                return session.stop_complete
+        session = self._session
+        if session.stop_complete.is_set() or session.stop_owner is threading.current_thread():
             return None
+        if session.stop_requested or session.stop_owner is not None:
+            return session.stop_complete
+        return None
 
     def request_stop(self) -> bool:
         """Stop the current session on a worker thread without waiting for it.
