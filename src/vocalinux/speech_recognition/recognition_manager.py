@@ -4587,6 +4587,12 @@ class SpeechRecognitionManager:
             )
         else:
             logger.error("Audio capture failed for '%s': %s", session.device_name, error)
+            _show_notification(
+                "Audio Capture Failed",
+                f"Couldn’t record from “{session.device_name}”. Check the source or "
+                "choose another input in Settings → Audio → Input Device.",
+                "dialog-warning",
+            )
         self.stop_recognition()
         if self._buffered_reload_session and (
             self.recognition_thread is None or not self.recognition_thread.is_alive()
