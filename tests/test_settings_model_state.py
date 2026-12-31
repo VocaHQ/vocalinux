@@ -918,6 +918,8 @@ def test_changing_to_remote_api_waits_for_a_server_url(dialog_class):
     dialog_class._on_engine_changed(dialog, None)
 
     dialog._auto_apply_settings.assert_not_called()
+    # The deferral must be visible, or closing the dialog reverts it silently.
+    assert "server URL" in dialog.remote_status_label.set_markup.call_args.args[0]
 
 
 def test_a_resync_repaints_without_applying_or_rewriting_the_language(dialog_class):

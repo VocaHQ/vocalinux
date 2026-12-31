@@ -5044,6 +5044,8 @@ class SettingsDialog(AboutSectionMixin):
         engine_text = self.engine_combo.get_active_text()
         engine = _engine_from_display(engine_text) if engine_text else "vosk"
         if engine == "remote_api":
+            # Any earlier status (the missing-URL hint, a test result) is now stale.
+            self.remote_status_label.set_text("")
             self._auto_apply_settings()
 
     def _on_test_remote_connection(self, widget):
@@ -8457,7 +8459,11 @@ class SettingsDialog(AboutSectionMixin):
         # and closing the dialog drops the change silently.
         if engine == "remote_api" and not self.remote_api_url_entry.get_text().strip():
             # Applying now would only fail validation; _on_remote_api_settings_changed
-            # applies once the server URL is filled in.
+            # applies once the server URL is filled in. Say so, or closing the
+            # dialog reverts the engine without a word.
+            self.remote_status_label.set_markup(
+                "<span foreground='#c01c28'>✗ Enter a server URL to switch to Remote API</span>"
+            )
             return
         self._auto_apply_settings()
 
