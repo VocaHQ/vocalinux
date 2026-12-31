@@ -3,6 +3,8 @@ Tests for text injection functionality.
 """
 
 import contextlib
+import errno
+import itertools
 import json
 import logging
 import os
@@ -3861,6 +3863,14 @@ class TestXWaylandIBusBypass(unittest.TestCase):
         copy.assert_called_with("original", tools=["xclip"])
 
 
+# Ways a fallback tool can fail to start; none of them typed anything.
+SPAWN_ERRORS = (
+    FileNotFoundError(errno.ENOENT, "No such file or directory", "tool"),
+    PermissionError(errno.EACCES, "Permission denied", "tool"),
+    OSError(errno.ENOEXEC, "Exec format error", "tool"),
+)
+
+
 class TestXWaylandNonAsciiAndBinaryClipboard(unittest.TestCase):
     """Regression tests for issue #1056: non-ASCII XWayland fallback & image preservation."""
 
@@ -4344,6 +4354,357 @@ class TestXWaylandNonAsciiAndBinaryClipboard(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(injector.last_typed_count, 5)
         mock_copy.assert_called_once_with("мир")
+
+    def _inject_with_fake_tools(
+        self,
+        injector: Any,
+        text: str,
+        tools: tuple,
+        reject: Any,
+        portal_tail: Optional[str] = None,
+        demote: Any = None,
+        real_paste: bool = False,
+    ) -> tuple:
+        """Run ``inject_text`` against faked tools; ``reject(cmd)`` returns a stderr to fail it.
+
+        Every subprocess and the IBus start are patched so no real tool can type.
+        ``real_paste`` keeps the real clipboard-paste helper (still on the faked
+        subprocesses) instead of stubbing it to fail.
+        """
+        paste_patch: dict = (
+            {"wraps": injector._inject_via_clipboard_paste}
+            if real_paste
+            else {"return_value": False}
+        )
+        module = "vocalinux.text_injection.text_injector"
+        commands: list = []
+
+        def run_side_effect(cmd: list, **kwargs: Any) -> MagicMock:
+            commands.append(cmd)
+            stderr = reject(cmd)
+            if stderr is not None:
+                raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with (
+            patch.dict("os.environ", {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "w-1"}),
+            patch(
+                f"{module}.shutil.which",
+                side_effect=lambda cmd: f"/usr/bin/{cmd}" if cmd in tools else None,
+            ),
+            patch(f"{module}.subprocess.run", side_effect=run_side_effect),
+            patch(f"{module}.subprocess.Popen", side_effect=AssertionError("no Popen")),
+            patch(f"{module}.time.sleep"),
+            patch(f"{module}._is_kde_plasma_session", return_value=True),
+            patch("vocalinux.ui.audio_feedback.play_error_sound"),
+            patch.object(injector, "_start_ibus_initialization", side_effect=AssertionError),
+            patch.object(injector, "_wait_for_modifiers_released"),
+            patch.object(injector, "_try_inject_with_portal", return_value=(False, portal_tail)),
+            patch.object(injector, "_demote_portal_backend", side_effect=demote),
+            patch.object(injector, "_ensure_ydotoold", return_value=True),
+            patch.object(injector, "_inject_via_clipboard_paste", **paste_patch) as paste,
+            patch.object(injector, "_session_clipboard_safe_to_overwrite", return_value=True),
+            patch.object(injector, "_copy_to_clipboard", return_value=True) as mock_copy,
+            patch.object(injector, "_show_clipboard_fallback_notification"),
+        ):
+            ok = injector.inject_text(text)
+        return ok, commands, mock_copy, paste
+
+    def _run_portal_prefix_then_wtype_rejected(
+        self, tools: tuple, text: str = "abc Def ghi", also_reject: tuple = ()
+    ) -> tuple:
+        """Portal types "abc ", demotes to wtype, whose first chunk is rejected."""
+        injector = self._make_injector(DesktopEnvironment.WAYLAND)
+        injector.wayland_tool = "portal"
+
+        def demote_to_wtype() -> bool:
+            injector.wayland_tool = "wtype"
+            return True
+
+        def reject(cmd: list) -> Optional[str]:
+            if cmd[0] == "wtype" or cmd[:2] in [list(c) for c in also_reject]:
+                return "Compositor does not support the virtual keyboard protocol"
+            return None
+
+        ok, commands, mock_copy, _paste = self._inject_with_fake_tools(
+            injector, text, tools, reject, portal_tail=text[4:], demote=demote_to_wtype
+        )
+        return injector, ok, commands, mock_copy
+
+    def test_portal_prefix_then_wtype_rejected_xdotool_types_only_tail(self) -> None:
+        """xdotool must not replay the portal's prefix when wtype's first chunk fails."""
+        injector, ok, commands, _copy = self._run_portal_prefix_then_wtype_rejected(
+            ("wtype", "xdotool")
+        )
+
+        self.assertTrue(ok)
+        typed = [cmd for cmd in commands if cmd[:2] == ["xdotool", "type"]]
+        self.assertEqual(typed, [["xdotool", "type", "--clearmodifiers", "--", "Def ghi"]])
+        self.assertEqual(injector.last_typed_count, len("abc Def ghi"))
+
+    def test_portal_prefix_then_wtype_failure_clipboard_holds_only_tail(self) -> None:
+        """Without xdotool the clipboard gets the tail and the injection is not a success."""
+        injector, ok, commands, mock_copy = self._run_portal_prefix_then_wtype_rejected(("wtype",))
+
+        self.assertFalse(ok)
+        self.assertEqual(injector.last_typed_count, 4)
+        mock_copy.assert_called_once_with("Def ghi")
+        self.assertFalse([cmd for cmd in commands if cmd[0] == "xdotool"])
+
+    def test_portal_prefix_then_wtype_and_xdotool_fail_counts_prefix(self) -> None:
+        """xdotool failing after the wtype fallback still counts the portal's prefix."""
+        injector, ok, commands, mock_copy = self._run_portal_prefix_then_wtype_rejected(
+            ("wtype", "xdotool"), also_reject=(("xdotool", "type"),)
+        )
+
+        self.assertFalse(ok)
+        self.assertEqual(injector.last_typed_count, 4)
+        mock_copy.assert_called_once_with("Def ghi")
+
+    def test_portal_prefix_then_wtype_rejected_non_ascii_tail_counts_prefix(self) -> None:
+        """The XWayland non-ASCII refusal after the wtype fallback keeps the portal's prefix."""
+        injector, ok, commands, mock_copy = self._run_portal_prefix_then_wtype_rejected(
+            ("wtype", "xdotool"), text="abc мир"
+        )
+
+        self.assertFalse(ok)
+        self.assertEqual(injector.last_typed_count, 4)
+        mock_copy.assert_called_once_with("мир")
+        self.assertFalse([cmd for cmd in commands if cmd[:2] == ["xdotool", "type"]])
+
+    def test_portal_prefix_then_ydotool_type_fails_clipboard_holds_only_tail(self) -> None:
+        """A one-character portal prefix survives ydotool's paste and first chunk failing."""
+        injector = self._make_injector(DesktopEnvironment.WAYLAND)
+        injector.wayland_tool = "portal"
+
+        def demote_to_ydotool() -> bool:
+            injector.wayland_tool = "ydotool"
+            return True
+
+        ok, commands, mock_copy, paste = self._inject_with_fake_tools(
+            injector,
+            "I am here",
+            ("ydotool",),
+            lambda cmd: "wedged" if cmd[:2] == ["ydotool", "type"] else None,
+            portal_tail=" am here",
+            demote=demote_to_ydotool,
+        )
+
+        self.assertFalse(ok)
+        self.assertEqual(injector.last_typed_count, 1)
+        paste.assert_called_once_with(" am here")
+        self.assertEqual(
+            [cmd[-1] for cmd in commands if cmd[:2] == ["ydotool", "type"]], [" am here"]
+        )
+        mock_copy.assert_called_once_with(" am here")
+
+    def test_portal_prefix_then_tool_spawn_error_copies_only_tail(self) -> None:
+        """A fallback tool that cannot start after the portal's prefix keeps the prefix count."""
+        for stage, error in itertools.product(
+            ("wtype", "ydotool", "xdotool-direct", "xdotool-after-wtype"), SPAWN_ERRORS
+        ):
+            with self.subTest(stage=stage, error=type(error).__name__):
+                injector = self._make_injector(DesktopEnvironment.WAYLAND)
+                injector.wayland_tool = "portal"
+
+                def demote(stage: str = stage, injector: Any = injector) -> bool:
+                    if stage == "xdotool-direct":
+                        injector.environment = DesktopEnvironment.WAYLAND_XDOTOOL
+                        injector.wayland_tool = None
+                    else:
+                        injector.wayland_tool = "ydotool" if stage == "ydotool" else "wtype"
+                    return True
+
+                def reject(cmd: list, stage: str = stage, error: OSError = error) -> Optional[str]:
+                    if stage == "xdotool-after-wtype" and cmd[0] == "wtype":
+                        return "Compositor does not support the virtual keyboard protocol"
+                    if cmd[:2] in (["ydotool", "type"], ["xdotool", "type"]) or cmd[0] == "wtype":
+                        raise error
+                    return None
+
+                ok, commands, mock_copy, _paste = self._inject_with_fake_tools(
+                    injector,
+                    "abc Def ghi",
+                    ("wtype", "ydotool", "xdotool"),
+                    reject,
+                    portal_tail="Def ghi",
+                    demote=demote,
+                )
+
+                self.assertFalse(ok)
+                self.assertEqual(injector.last_typed_count, 4)
+                mock_copy.assert_called_once_with("Def ghi")
+                self.assertFalse([cmd for cmd in commands if "abc" in cmd[-1]])
+
+    def test_spawn_error_after_typed_chunks_copies_only_tail(self) -> None:
+        """Without a portal, a tool failing to start after earlier chunks keeps their count."""
+        for (env, tool, text, tail), error in itertools.product(
+            (
+                (DesktopEnvironment.WAYLAND, "wtype", "a" * 200 + "b" * 50, "b" * 50),
+                (DesktopEnvironment.X11, "xdotool", "a" * 20 + "bcdef", "bcdef"),
+            ),
+            SPAWN_ERRORS,
+        ):
+            with self.subTest(tool=tool, error=type(error).__name__):
+                injector = self._make_injector(env)
+                injector.wayland_tool = "wtype" if tool == "wtype" else None
+
+                def reject(cmd: list, tail: str = tail, error: OSError = error) -> None:
+                    if cmd[-1] == tail:
+                        raise error
+
+                ok, commands, mock_copy, _paste = self._inject_with_fake_tools(
+                    injector, text, (tool,), reject
+                )
+
+                self.assertFalse(ok)
+                self.assertEqual(injector.last_typed_count, len(text) - len(tail))
+                mock_copy.assert_called_once_with(tail)
+                # A failed start must not send the retry back over typed text.
+                prefix = text[: len(text) - len(tail)]
+                self.assertEqual([cmd for cmd in commands if cmd[-1] == prefix], [commands[0]])
+
+    def test_one_character_prefix_survives_spawn_error(self) -> None:
+        """A single delivered character still counts when the next tool fails to start."""
+        for stage in ("wtype", "xdotool-direct", "xdotool-after-wtype", "x11-return"):
+            with self.subTest(stage=stage):
+                env = (
+                    DesktopEnvironment.X11 if stage == "x11-return" else DesktopEnvironment.WAYLAND
+                )
+                injector = self._make_injector(env)
+                injector.wayland_tool = None if stage == "x11-return" else "portal"
+
+                def demote(stage: str = stage, injector: Any = injector) -> bool:
+                    if stage == "xdotool-direct":
+                        injector.environment = DesktopEnvironment.WAYLAND_XDOTOOL
+                        injector.wayland_tool = None
+                    else:
+                        injector.wayland_tool = "wtype"
+                    return True
+
+                def reject(cmd: list, stage: str = stage) -> Optional[str]:
+                    if stage == "xdotool-after-wtype" and cmd[0] == "wtype":
+                        return "Compositor does not support the virtual keyboard protocol"
+                    if stage == "x11-return" and cmd[-1] != "Return":
+                        return None
+                    if cmd[0] in ("wtype", "xdotool"):
+                        raise PermissionError(13, "Permission denied", cmd[0])
+                    return None
+
+                text = "a\nbc" if stage == "x11-return" else "aBc"
+                ok, _commands, mock_copy, _paste = self._inject_with_fake_tools(
+                    injector, text, ("wtype", "xdotool"), reject, text[1:], demote
+                )
+
+                self.assertFalse(ok)
+                self.assertEqual(injector.last_typed_count, 1)
+                mock_copy.assert_called_once_with(text[1:])
+
+    def _run_paste_chord_spawn_error(
+        self, stage: str, error: OSError, type_fails: bool = True, portal: bool = True
+    ) -> tuple:
+        """Portal types "abc " (unless ``portal`` is off), then the real paste helper's
+        chord fails to start; the later type fails to start too unless ``type_fails`` is off.
+        """
+        injector = self._make_injector(DesktopEnvironment.WAYLAND)
+        injector.wayland_tool = "portal" if portal else "ydotool"
+        injector._ydotool_ctrl_v_cmd = ["ydotool", "key", "ctrl+v"]
+
+        def demote() -> bool:
+            if stage == "ydotool":
+                injector.wayland_tool = "ydotool"
+            elif stage == "xdotool-direct":
+                injector.environment = DesktopEnvironment.WAYLAND_XDOTOOL
+                injector.wayland_tool = None
+            else:
+                injector.wayland_tool = "wtype"
+            return True
+
+        def reject(cmd: list) -> Optional[str]:
+            if cmd[0] == "wtype":
+                return "Compositor does not support the virtual keyboard protocol"
+            if cmd[1] == "key" or (type_fails and cmd[1] == "type"):
+                raise error
+            return None
+
+        text = "abc Def ghi"
+        with (
+            patch.object(injector, "_read_clipboard", return_value="old clip"),
+            patch.object(injector, "_restore_clipboard_content", return_value=True) as restore,
+            patch.object(injector, "_should_copy_to_clipboard", return_value=False),
+            patch.object(injector, "_should_use_terminal_paste", return_value=False),
+            patch.object(injector, "_clipboard_holds_non_text", return_value=False),
+            patch.object(injector, "_wtype_usable_for_paste", return_value=False),
+            patch.object(injector, "_ydotool_release_paste_keys") as release,
+            patch(
+                "vocalinux.text_injection.text_injector.threading.Thread",
+                side_effect=AssertionError("no restore thread after a failed paste"),
+            ),
+        ):
+            ok, commands, mock_copy, paste = self._inject_with_fake_tools(
+                injector,
+                text,
+                ("ydotool", "xdotool", "xclip", "wtype"),
+                reject,
+                portal_tail=text[4:] if portal else None,
+                demote=demote if portal else None,
+                real_paste=True,
+            )
+        return injector, ok, commands, mock_copy, paste, restore, release
+
+    def test_paste_chord_spawn_error_after_portal_prefix_keeps_count(self) -> None:
+        """Paste chord that cannot start: False, the prefix counted, the tail copied,
+        the paste's clipboard state cleaned up and no modifier release sent."""
+        for stage, error in itertools.product(
+            ("ydotool", "xdotool-direct", "xdotool-after-wtype"), SPAWN_ERRORS
+        ):
+            with self.subTest(stage=stage, error=type(error).__name__):
+                injector, ok, commands, mock_copy, paste, restore, release = (
+                    self._run_paste_chord_spawn_error(stage, error)
+                )
+
+                self.assertFalse(ok)
+                self.assertEqual(injector.last_typed_count, 4)
+                paste.assert_called_once()
+                self.assertEqual(paste.call_args.args[0], "Def ghi")
+                # The paste helper's own copy, then the fallback's tail copy.
+                self.assertEqual(mock_copy.call_args_list[-1], mock.call("Def ghi"))
+                self.assertFalse([c for c in mock_copy.call_args_list if "abc" in c.args[0]])
+                self.assertIsNone(injector._clipboard_restore_target)
+                restore.assert_called_once()
+                self.assertEqual(restore.call_args.args[0], "old clip")
+                # XWayland pasted through the X11 CLIPBOARD, so restore it there.
+                x11_tools = None if stage == "ydotool" else ["xclip"]
+                self.assertEqual(restore.call_args.kwargs["tools"], x11_tools)
+                release.assert_not_called()
+                self.assertFalse([cmd for cmd in commands if "abc" in cmd[-1]])
+
+    def test_paste_chord_spawn_error_then_type_succeeds_types_only_tail(self) -> None:
+        """When typing the tail works after the chord failed to start, only the tail is typed."""
+        for stage in ("ydotool", "xdotool-direct"):
+            with self.subTest(stage=stage):
+                injector, ok, commands, mock_copy, _paste, restore, _release = (
+                    self._run_paste_chord_spawn_error(stage, SPAWN_ERRORS[0], type_fails=False)
+                )
+
+                self.assertTrue(ok)
+                self.assertEqual(injector.last_typed_count, len("abc Def ghi"))
+                typed = [cmd[-1] for cmd in commands if cmd[1] == "type"]
+                self.assertEqual(typed, ["Def ghi"])
+                self.assertIsNone(injector._clipboard_restore_target)
+                restore.assert_called_once()
+
+    def test_paste_chord_spawn_error_without_prefix_copies_full_text(self) -> None:
+        """No prefix: a chord and a type that cannot start keep the full-text fallback."""
+        injector, ok, _commands, mock_copy, _paste, restore, release = (
+            self._run_paste_chord_spawn_error("ydotool", SPAWN_ERRORS[1], portal=False)
+        )
+
+        self.assertTrue(ok)
+        self.assertEqual(mock_copy.call_args_list[-1], mock.call("abc Def ghi"))
+        self.assertIsNone(injector._clipboard_restore_target)
+        restore.assert_called_once()
+        release.assert_not_called()
 
     def test_x11_long_non_ascii_with_image_clipboard_pastes_and_restores(self) -> None:
         """Plain X11 long non-ASCII dictation with saveable image pastes & preserves image."""
