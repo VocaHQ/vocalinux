@@ -135,6 +135,28 @@ def test_set_complete_ends_the_bounce_and_offers_the_way_out() -> None:
     dialog.add_button.assert_called_once()
 
 
+def test_cancelled_download_reads_as_cancelled_not_failed() -> None:
+    """A cancel is the user's choice: one cancel message, no "Failed" bar."""
+    dialog = _dialog_stub()
+
+    with patch.object(settings_dialog, "GLib"):
+        dialog.set_complete(False, "", True)
+
+    assert _bar_text(dialog) == "Cancelled"
+    assert "Download cancelled" in _status_markup(dialog)
+    assert "Failed" not in _bar_text(dialog) + _status_markup(dialog)
+
+
+def test_failed_download_still_reads_as_failed() -> None:
+    dialog = _dialog_stub()
+
+    with patch.object(settings_dialog, "GLib"):
+        dialog.set_complete(False, "Permission denied: '/home/cancelled/model.bin'")
+
+    assert _bar_text(dialog) == "Failed"
+    assert "/home/cancelled/model.bin" in _status_markup(dialog)
+
+
 def _make_manager() -> SpeechRecognitionManager:
     """A whisper.cpp manager whose engine init is stubbed out."""
     with (

@@ -50,6 +50,7 @@ from ..audio.pulse_sources import (  # noqa: E402
     pulse_label_for_name,
 )
 from ..common_types import (  # noqa: E402
+    DownloadCancelledError,
     RecognitionState,
     SpeechRecognitionManagerProtocol,
     _EvdevCaptureDevice,
@@ -2654,8 +2655,8 @@ class ModelDownloadDialog(Gtk.Dialog):
                 "cannot be interrupted."
             )
 
-    def set_complete(self, success: bool, message: str = ""):
-        """Mark download as complete."""
+    def set_complete(self, success: bool, message: str = "", cancelled: bool = False):
+        """Mark download as complete; ``cancelled`` means the user stopped it."""
         self._stop_pulsing()
 
         # Hide cancel button
@@ -2667,15 +2668,14 @@ class ModelDownloadDialog(Gtk.Dialog):
             self.status_label.set_markup(
                 "<span foreground='#26a269'><b>✓ Model ready to use</b></span>"
             )
+        elif cancelled:
+            self.progress_bar.set_fraction(0)
+            self.progress_bar.set_text("Cancelled")
+            self.status_label.set_markup("<span foreground='#e5a50a'>✗ Download cancelled</span>")
         else:
             self.progress_bar.set_fraction(0)
             self.progress_bar.set_text("Failed")
-            if "cancelled" in message.lower():
-                self.status_label.set_markup(
-                    "<span foreground='#e5a50a'>✗ Download cancelled</span>"
-                )
-            else:
-                self.status_label.set_markup(f"<span foreground='#c01c28'>✗ {message}</span>")
+            self.status_label.set_markup(f"<span foreground='#c01c28'>✗ {message}</span>")
 
         # Allow closing now
         self.set_deletable(True)
@@ -9326,12 +9326,8 @@ class SettingsDialog(AboutSectionMixin):
                         # model is still the configured one; put the pickers back on
                         # it so the UI matches the config and a retry is possible.
                         GLib.idle_add(self._idle_drop_staged_model_spec_and_resync)
-                        if "cancelled" in error_msg.lower():
-                            GLib.idle_add(
-                                download_dialog.set_complete,
-                                False,
-                                "Download cancelled",
-                            )
+                        if isinstance(e, DownloadCancelledError):
+                            GLib.idle_add(download_dialog.set_complete, False, "", True)
                         elif engine == "whisper" and "no module named" in error_msg.lower():
                             GLib.idle_add(
                                 download_dialog.set_complete,
@@ -10038,8 +10034,8 @@ For now, the engine has been reverted to VOSK."""
                     # Nothing was saved, so the config still names the previous
                     # engine and model; put the pickers back on them.
                     GLib.idle_add(self._idle_drop_staged_model_spec_and_resync)
-                    if "cancelled" in error_msg.lower():
-                        GLib.idle_add(download_dialog.set_complete, False, "Download cancelled")
+                    if isinstance(e, DownloadCancelledError):
+                        GLib.idle_add(download_dialog.set_complete, False, "", True)
                     elif engine == "whisper" and "no module named" in error_msg.lower():
                         GLib.idle_add(download_dialog.set_complete, False, "Whisper not installed")
                         GLib.idle_add(self._show_whisper_install_dialog)
@@ -10161,7 +10157,10 @@ For now, the engine has been reverted to VOSK."""
             logger.info("Settings applied successfully.")
             return True
         except Exception as e:
-            logger.error(f"Failed to apply settings: {e}", exc_info=True)
+            if isinstance(e, DownloadCancelledError):
+                logger.info("Settings not applied: the model download was cancelled")
+            else:
+                logger.error(f"Failed to apply settings: {e}", exc_info=True)
             if raise_errors:
                 raise
 

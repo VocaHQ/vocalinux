@@ -9,6 +9,7 @@ Key focus areas:
 
 import base64
 import json
+import logging
 import os
 import sys
 import threading
@@ -26,7 +27,7 @@ if "gi" not in sys.modules:
 if "gi.repository" not in sys.modules:
     sys.modules["gi.repository"] = MagicMock()
 
-from vocalinux.common_types import RecognitionState
+from vocalinux.common_types import DownloadCancelledError, RecognitionState
 from vocalinux.speech_recognition.recognition_manager import SpeechRecognitionManager
 from vocalinux.utils.faster_whisper_model_info import manifest_key as faster_whisper_manifest_key
 from vocalinux.utils.faster_whisper_model_info import model_files as faster_whisper_model_files
@@ -239,6 +240,32 @@ class TestDownloadWhispercppModel:
                 with pytest.raises(RuntimeError, match="Failed to download"):
                     manager._download_whispercpp_model()
 
+    @pytest.mark.parametrize(
+        "error, logged",
+        [(DownloadCancelledError("Download cancelled"), False), (RuntimeError("Disk full"), True)],
+    )
+    def test_download_whispercpp_logs_failures_but_not_cancels(
+        self, tmp_path, caplog, error, logged
+    ) -> None:
+        """A user cancel is an outcome, not an ERROR; a real failure still is."""
+        manager = _make_manager(engine="whisper_cpp")
+        mock_requests = MagicMock()
+        mock_requests.exceptions.RequestException = FakeRequestError
+
+        with (
+            patch.dict("sys.modules", {"requests": mock_requests}),
+            patch(
+                "vocalinux.speech_recognition.recognition_manager.get_model_path",
+                return_value=str(tmp_path / "ggml-small.bin"),
+            ),
+            patch.object(manager, "_stream_model_download", side_effect=error),
+            caplog.at_level(logging.INFO),
+        ):
+            with pytest.raises(type(error)):
+                manager._download_whispercpp_model()
+
+        assert any(r.levelno >= logging.ERROR for r in caplog.records) is logged
+
     def test_download_whispercpp_appends_download_true(self, tmp_path, skip_checksum):
         """Hugging Face URLs get ?download=true for reliable binary responses."""
         manager = _make_manager(engine="whisper_cpp")
@@ -330,7 +357,7 @@ class TestDownloadWhispercppModel:
         mock_requests.get.return_value = mock_response
 
         with patch.dict("sys.modules", {"requests": mock_requests}):
-            with pytest.raises(RuntimeError, match="cancelled"):
+            with pytest.raises(DownloadCancelledError):
                 manager._stream_model_download("https://example.com/model.bin", dest)
 
         assert not os.path.exists(dest)
@@ -362,7 +389,7 @@ class TestDownloadWhispercppModel:
         with patch.dict("sys.modules", {"requests": mock_requests}):
             threading.Thread(target=cancel_soon, daemon=True).start()
             started = time.monotonic()
-            with pytest.raises(RuntimeError, match="cancelled"):
+            with pytest.raises(DownloadCancelledError):
                 manager._stream_model_download("https://example.com/model.bin", dest)
             assert time.monotonic() - started < 10
 

@@ -1655,6 +1655,20 @@ class TestTdrzDownloadDialog(TestTrayIndicator):
         mock_dialog.set_complete.assert_not_called()
         mock_start.assert_called_once_with("/tmp/clip.wav")
 
+    def test_write_error_with_cancelled_in_path_is_a_failure(self) -> None:
+        """Only a DownloadCancelledError is a cancel, not the word in a message."""
+        denied = "[Errno 13] Permission denied: '/home/cancelled/model.bin'"
+        with self.assertLogs("vocalinux.ui.tray_indicator", "ERROR"):
+            mock_dialog, _ = self._run_download(PermissionError(denied))
+        mock_dialog.set_complete.assert_called_once_with(False, denied, False)
+
+    def test_cancel_is_reported_as_cancelled(self) -> None:
+        from vocalinux.common_types import DownloadCancelledError
+
+        with self.assertNoLogs("vocalinux.ui.tray_indicator", "ERROR"):
+            mock_dialog, _ = self._run_download(DownloadCancelledError("Download cancelled"))
+        mock_dialog.set_complete.assert_called_once_with(False, "Download cancelled", True)
+
     def test_failure_keeps_dialog_for_the_error(self) -> None:
         mock_dialog, mock_start = self._run_download(Exception("network down"))
         mock_dialog.set_complete.assert_called_once()
