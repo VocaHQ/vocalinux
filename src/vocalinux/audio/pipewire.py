@@ -150,7 +150,8 @@ def _parse_pw_dump(objects: object) -> List[PipeWireSource]:
                 )
             )
         elif obj.get("type") == "PipeWire:Interface:Metadata":
-            metadata = info.get("metadata") or []
+            # pw-dump puts metadata entries beside "props", not under "info".
+            metadata = obj.get("metadata") or []
             if not isinstance(metadata, list):
                 continue
             for entry in metadata:

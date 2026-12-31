@@ -66,20 +66,22 @@ PW_DUMP = [
     {
         "id": 10,
         "type": "PipeWire:Interface:Metadata",
-        "info": {
-            "metadata": [
-                {
-                    "subject": 0,
-                    "key": "default.audio.sink",
-                    "value": {"name": "alsa_output.dac"},
-                },
-                {
-                    "subject": 0,
-                    "key": "default.audio.source",
-                    "value": {"name": "alsa_input.mic"},
-                },
-            ]
-        },
+        # Shape as pw-dump writes it: "metadata" sits beside "props", with no "info".
+        "props": {"metadata.name": "default"},
+        "metadata": [
+            {
+                "subject": 0,
+                "key": "default.audio.sink",
+                "type": "Spa:String:JSON",
+                "value": {"name": "alsa_output.dac"},
+            },
+            {
+                "subject": 0,
+                "key": "default.audio.source",
+                "type": "Spa:String:JSON",
+                "value": {"name": "alsa_input.mic"},
+            },
+        ],
     },
 ]
 
