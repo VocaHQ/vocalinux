@@ -162,6 +162,8 @@ _HISTORY_LABEL_MAX_CHARS = 50
 
 # /dev/input settle-detection tuning (used after resume)
 _INPUT_SETTLE_SECONDS = 2
+# How long Quit waits for the stop signal of a Stop sent just before it.
+_STOP_RETURN_WAIT_SECONDS = 9.0
 _INPUT_MONITOR_CAP_SECONDS = 10
 _FALLBACK_KEYBOARD_RESTART_SECONDS = 6
 
@@ -2013,10 +2015,21 @@ class TrayIndicator:
         """Quit the application."""
         logger.info("Quitting application")
 
-        # stop_recognition is not called here (it would play the stop cue and
-        # join the capture thread). Put the speakers back before the process
-        # exits; a crash that skips this still restores on the next launch.
         engine = getattr(self, "speech_engine", None)
+        # A Stop sent just before Quit runs off the GTK loop. Wait for that session's
+        # stop signal first, as when GTK ran it; a newer session is not stopped.
+        pending_stop = getattr(engine, "pending_stop_event", None)
+        if callable(pending_stop):
+            try:
+                pending = pending_stop()
+                if pending is not None and not pending.wait(_STOP_RETURN_WAIT_SECONDS):
+                    logger.warning("Stop did not finish in time; quitting anyway")
+            except Exception:
+                logger.error("Could not wait for the pending stop while quitting", exc_info=True)
+
+        # Otherwise stop_recognition is not called here (it would play the stop
+        # cue and join the capture thread). Put the speakers back before the
+        # process exits; a crash that skips this still restores on the next launch.
         release = getattr(engine, "release_playback_duck", None)
         if callable(release):
             try:

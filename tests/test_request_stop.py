@@ -49,6 +49,9 @@ class _Rig:
         self.held_stop_returned = threading.Event()
         # Waits in worker threads report timeouts here; the test thread asserts on them.
         self.timeouts: list[str] = []
+        # When set, the IDLE state callback blocks until this event, like slow IDLE work.
+        self.block_idle: Optional[threading.Event] = None
+        self.in_idle_callback = threading.Event()
         manager.register_text_callback(self.delivered.append)
         manager.register_state_callback(self._on_state)
         manager._transcribe_with_whispercpp = self._transcribe
@@ -71,6 +74,11 @@ class _Rig:
     def _on_state(self, state: RecognitionState) -> None:
         if state is RecognitionState.IDLE:
             self.idle.set()
+            block = self.block_idle
+            if block is not None:
+                self.in_idle_callback.set()
+                if not block.wait(timeout=5.0):
+                    self.timeouts.append("block_idle")
         elif state is RecognitionState.PROCESSING:
             self.processing.set()
 
@@ -116,6 +124,8 @@ class _Rig:
 
     def close(self) -> None:
         """Release everything held and end any live session, even after a failed assertion."""
+        if self.block_idle is not None:
+            self.block_idle.set()
         self.release_stop.set()
         self.release_transcriber.set()
         manager = self.manager
@@ -150,6 +160,20 @@ def rig() -> Generator[_Rig, None, None]:
                     yield rig
                 finally:
                     rig.close()
+
+
+def _watch_stop_complete_wait(session: object) -> threading.Event:
+    """Return an event set when someone starts waiting on the session's stop_complete."""
+    waiting = threading.Event()
+    stop_complete = session.stop_complete  # type: ignore[attr-defined]
+    real_wait = stop_complete.wait
+
+    def wait(timeout: Optional[float] = None) -> bool:
+        waiting.set()
+        return real_wait(timeout)
+
+    stop_complete.wait = wait
+    return waiting
 
 
 def _tray_class() -> type:
@@ -560,16 +584,234 @@ def test_tray_cancel_then_stop_types_nothing(rig: _Rig) -> None:
     assert rig.delivered == []
 
 
-def test_tray_quit_does_not_wait_for_requested_stop(rig: _Rig) -> None:
-    """Quit during a requested stop returns without waiting for the transcription."""
+def test_tray_start_while_stop_runs_idle_callbacks_is_refused_and_logged(
+    rig: _Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Start seen after IDLE but before Stop has finished is refused at once, with a log line.
+
+    The handler runs on the GTK loop, so it must not wait for the held IDLE callback.
+    A Start once that Stop has finished works.
+    """
+    TrayIndicator = _tray_class()
+    fake = _tray(rig.manager)
+    rig.start(speech=False)
+    session_a = rig.manager._session
+    rig.block_idle = threading.Event()
+    TrayIndicator._external_stop(fake)
+    assert rig.in_idle_callback.wait(timeout=2.0)
+    assert rig.manager.state is RecognitionState.IDLE
+    assert not session_a.stop_complete.is_set()
+
+    results: list[bool] = []
+    with caplog.at_level("INFO"):
+        assert _returns_within(lambda: results.append(rig.manager.start_recognition()))
+        assert "previous stop is finishing" in caplog.text
+        caplog.clear()
+        assert _returns_within(lambda: TrayIndicator._external_start(fake))
+        assert "previous stop is finishing" in caplog.text
+    assert results == [False]
+    assert rig.manager._session is session_a
+
+    rig.block_idle.set()
+    rig.join_all()
+    assert rig.manager._session is session_a
+    assert rig.manager.state is RecognitionState.IDLE
+    TrayIndicator._external_start(fake)
+    assert rig.manager._session is not session_a
+    assert rig.manager.state is RecognitionState.LISTENING
+
+
+def test_tray_start_after_stop_then_cancel_starts_at_once(rig: _Rig) -> None:
+    """Stop, Cancel, Start: the cancelled session restarts while its transcription still runs."""
+    TrayIndicator = _tray_class()
+    rig.start()
+    session_a = rig.manager._session
+    fake = _tray(rig.manager)
+    TrayIndicator._external_stop(fake)
+    assert rig.transcriber_started.wait(timeout=2.0)
+    assert rig.manager.cancel_transcription() is True
+    assert session_a.capture_finished.is_set()
+    assert _returns_within(lambda: TrayIndicator._external_start(fake))
+    assert rig.manager._session is not session_a
+    assert rig.manager.state is RecognitionState.LISTENING
+
+    rig.release_transcriber.set()
+    rig.join_all()
+    assert rig.delivered == []
+
+
+def test_tray_quit_waits_until_stop_returns(rig: _Rig) -> None:
+    """Quit right after Stop shuts the injector down only after Stop and its IDLE callbacks."""
+    TrayIndicator = _tray_class()
+    rig.start(speech=False)
+    session = rig.manager._session
+    rig.block_idle = threading.Event()
+    waiting = _watch_stop_complete_wait(session)
+    fake = _tray(rig.manager)
+    fake._suspend_handler = None
+    TrayIndicator._external_stop(fake)
+    assert rig.in_idle_callback.wait(timeout=2.0)
+
+    with patch("vocalinux.ui.tray_indicator.Gtk"):
+        quitter = threading.Thread(target=TrayIndicator._quit, args=(fake,))
+        quitter.start()
+        assert waiting.wait(timeout=2.0), "Quit did not wait for the requested stop"
+        fake.text_injector.stop.assert_not_called()
+        rig.block_idle.set()
+        quitter.join(timeout=5.0)
+    assert not quitter.is_alive()
+    assert session.stop_complete.is_set()
+    fake.text_injector.stop.assert_called_once_with()
+    rig.join_all()
+    # A non-daemon worker would keep the process alive after Quit until the text is done.
+    assert [worker.daemon for worker in rig.stop_threads] == [True]
+
+
+def test_tray_quit_before_the_stop_worker_runs_waits_for_it(rig: _Rig) -> None:
+    """Quit sent before the stop worker has elected itself still waits for that Stop."""
+    TrayIndicator = _tray_class()
+    rig.hold_stop = True
+    rig.start()
+    session = rig.manager._session
+    waiting = _watch_stop_complete_wait(session)
+    fake = _tray(rig.manager)
+    fake._suspend_handler = None
+    TrayIndicator._external_stop(fake)
+    assert rig.stop_entered.wait(timeout=2.0)
+    assert session.stop_owner is None
+    with patch("vocalinux.ui.tray_indicator.Gtk"):
+        quitter = threading.Thread(target=TrayIndicator._quit, args=(fake,))
+        quitter.start()
+        assert waiting.wait(timeout=2.0), "Quit did not wait for the queued stop"
+        fake.text_injector.stop.assert_not_called()
+        rig.release_stop.set()
+        assert rig.transcriber_started.wait(timeout=2.0)
+        rig.release_transcriber.set()
+        quitter.join(timeout=5.0)
+    assert not quitter.is_alive()
+    fake.text_injector.stop.assert_called_once_with()
+    rig.join_all()
+    assert rig.delivered == [TEXT]
+    assert len(rig.stop_threads) == 1
+
+
+def test_tray_quit_does_not_stop_a_session_started_after_the_one_it_waits_for(
+    rig: _Rig,
+) -> None:
+    """Quit waits only for session A's stop; a session B started meanwhile keeps recording."""
+    TrayIndicator = _tray_class()
+    rig.start()
+    session_a = rig.manager._session
+    fake = _tray(rig.manager)
+    fake._suspend_handler = None
+    TrayIndicator._external_stop(fake)
+    assert rig.transcriber_started.wait(timeout=2.0)
+
+    stop_complete = session_a.stop_complete
+    real_wait = stop_complete.wait
+
+    def finish_a_and_start_b(timeout: Optional[float] = None) -> bool:
+        # Between Quit's check and its wait, A ends and a shortcut starts B.
+        rig.release_transcriber.set()
+        assert real_wait(5.0)
+        assert rig.manager.start_recognition() is True
+        return real_wait(timeout)
+
+    stop_complete.wait = finish_a_and_start_b  # type: ignore[method-assign]
+    with patch("vocalinux.ui.tray_indicator.Gtk"):
+        assert _returns_within(lambda: TrayIndicator._quit(fake), timeout=5.0)
+    assert rig.manager._session is not session_a
+    assert rig.manager.state is RecognitionState.LISTENING
+    assert len(rig.stop_threads) == 1
+    assert rig.delivered == [TEXT]
+
+
+def test_tray_quit_waits_on_the_event_it_picked_not_a_later_session(
+    rig: _Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A ends and B starts after pending_stop_event() returned: Quit waits on A's event, not B's."""
+    TrayIndicator = _tray_class()
+    rig.start()
+    session_a = rig.manager._session
+    fake = _tray(rig.manager)
+    fake._suspend_handler = None
+    TrayIndicator._external_stop(fake)
+    assert rig.transcriber_started.wait(timeout=2.0)
+    real_pending_stop_event = rig.manager.pending_stop_event
+
+    def pick_a_then_start_b() -> Optional[threading.Event]:
+        event = real_pending_stop_event()
+        assert event is session_a.stop_complete
+        rig.release_transcriber.set()
+        assert event.wait(5.0)
+        assert rig.manager.start_recognition() is True
+        return event
+
+    with (
+        patch.object(rig.manager, "pending_stop_event", pick_a_then_start_b),
+        patch("vocalinux.ui.tray_indicator.Gtk"),
+        patch("vocalinux.ui.tray_indicator._STOP_RETURN_WAIT_SECONDS", 0.5),
+        caplog.at_level("WARNING"),
+    ):
+        TrayIndicator._quit(fake)
+    assert "Stop did not finish in time" not in caplog.text
+    assert rig.manager._session is not session_a
+    assert rig.manager.state is RecognitionState.LISTENING
+    assert rig.delivered == [TEXT]
+
+
+def test_pending_stop_event_is_none_on_the_thread_running_the_stop(rig: _Rig) -> None:
+    """An IDLE callback on the stopping thread gets None: Quit from there cannot wait on itself."""
+    seen: list[tuple[Optional[threading.Event], threading.Thread]] = []
+
+    def on_state(state: RecognitionState) -> None:
+        if state is RecognitionState.IDLE:
+            seen.append((rig.manager.pending_stop_event(), threading.current_thread()))
+
+    rig.start()
+    session = rig.manager._session
+    rig.block_idle = threading.Event()
+    rig.manager.register_state_callback(on_state)
+    assert rig.manager.request_stop() is True
+    assert rig.transcriber_started.wait(timeout=2.0)
+    rig.release_transcriber.set()
+    assert rig.in_idle_callback.wait(timeout=2.0)
+    # Any other thread still gets this session's stop signal.
+    assert rig.manager.pending_stop_event() is session.stop_complete
+    rig.block_idle.set()
+    rig.join_all()
+    assert seen == [(None, rig.stop_threads[0])]
+
+
+def test_tray_quit_gives_up_waiting_for_a_stuck_stop(
+    rig: _Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A Stop that does not return in time is logged and Quit carries on shutting down."""
     TrayIndicator = _tray_class()
     rig.start()
     fake = _tray(rig.manager)
     fake._suspend_handler = None
     TrayIndicator._external_stop(fake)
     assert rig.transcriber_started.wait(timeout=2.0)
+    with (
+        patch("vocalinux.ui.tray_indicator.Gtk"),
+        patch("vocalinux.ui.tray_indicator._STOP_RETURN_WAIT_SECONDS", 0.05),
+        caplog.at_level("WARNING"),
+    ):
+        assert _returns_within(lambda: TrayIndicator._quit(fake))
+    assert "Stop did not finish in time" in caplog.text
+    fake.text_injector.stop.assert_called_once_with()
+    assert not rig.manager._session.stop_complete.is_set()
+
+
+def test_tray_quit_while_recording_still_does_not_stop(rig: _Rig) -> None:
+    """Without a pending stop, Quit leaves the recording alone, as before this change."""
+    TrayIndicator = _tray_class()
+    rig.start()
+    fake = _tray(rig.manager)
+    fake._suspend_handler = None
     with patch("vocalinux.ui.tray_indicator.Gtk"):
         assert _returns_within(lambda: TrayIndicator._quit(fake))
-    assert not rig.idle.is_set()
-    # A non-daemon worker would keep the process alive after Quit until the text is done.
-    assert [worker.daemon for worker in rig.stop_threads] == [True]
+    assert rig.manager.state is RecognitionState.LISTENING
+    assert rig.stop_threads == []
+    assert not rig.transcriber_started.is_set()
