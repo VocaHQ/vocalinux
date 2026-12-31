@@ -573,6 +573,17 @@ class TestMainFunction(unittest.TestCase):
         mock_logger.warning.assert_any_call("No StatusNotifierWatcher found on D-Bus session bus.")
         mock_logger.warning.assert_any_call("The system tray icon may not appear.")
 
+    def test_main_warning_uses_this_distros_install_command(self) -> None:
+        with patch(
+            "vocalinux.ui.tray_host.platform.freedesktop_os_release",
+            return_value={"ID": "fedora"},
+        ):
+            mock_logger, _ = self._run_main_without_watcher(True)
+
+        warnings = [c.args[0] for c in mock_logger.warning.call_args_list if c.args]
+        self.assertIn("  sudo dnf install gnome-shell-extension-appindicator", warnings)
+        self.assertFalse(any("apt install" in w for w in warnings))
+
     def test_main_skips_warning_when_xembed_tray_hosts_icon(self) -> None:
         mock_logger, mock_tray = self._run_main_without_watcher(False)
 

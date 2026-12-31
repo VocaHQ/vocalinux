@@ -466,6 +466,7 @@ def main():
         TranscriptionHistory,
         sanitize_max_items,
     )
+    from .ui.tray_host import APPINDICATOR_EXTENSION, install_hint
     from .utils.paths import data_dir
 
     # After the tray import: whether an XEmbed tray is enough depends on the
@@ -475,9 +476,7 @@ def main():
         logger.warning("The system tray icon may not appear.")
         logger.warning("")
         logger.warning("If you are using GNOME Shell, install the AppIndicator extension:")
-        logger.warning("  Debian:  sudo apt install gnome-shell-extension-appindicator")
-        logger.warning("  Fedora:  sudo dnf install gnome-shell-extension-appindicator")
-        logger.warning("  Arch:    sudo pacman -S gnome-shell-extension-appindicator")
+        logger.warning(f"  {install_hint(APPINDICATOR_EXTENSION)}")
         logger.warning("")
         logger.warning("After installing, log out and back in (or restart GNOME Shell).")
 

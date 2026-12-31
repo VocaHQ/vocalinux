@@ -15,11 +15,55 @@ dialog only appear when the icon really has nowhere to go.
 import ctypes
 import logging
 import os
+import platform
 from typing import Callable, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
 _XLIB_SONAME = "libX11.so.6"
+
+# os-release ID (or an ID_LIKE entry) -> its package manager's install command.
+_INSTALL_COMMANDS = {
+    "debian": "sudo apt install",
+    "ubuntu": "sudo apt install",
+    "fedora": "sudo dnf install",
+    "rhel": "sudo dnf install",
+    "centos": "sudo dnf install",
+    "arch": "sudo pacman -S",
+}
+
+# Package names per install command; the generic text is for unknown distros.
+APPINDICATOR_EXTENSION = {
+    "sudo apt install": "gnome-shell-extension-appindicator",
+    "sudo dnf install": "gnome-shell-extension-appindicator",
+    "sudo pacman -S": "gnome-shell-extension-appindicator",
+    None: "Install gnome-shell-extension-appindicator with your package manager.",
+}
+APPINDICATOR_LIBRARY = {
+    "sudo apt install": "gir1.2-ayatanaappindicator3-0.1",
+    "sudo dnf install": "libayatana-appindicator-gtk3",
+    "sudo pacman -S": "libayatana-appindicator",
+    None: "Install the Ayatana AppIndicator GTK 3 library with your package manager.",
+}
+
+
+def install_hint(
+    packages: Mapping[Optional[str], str], os_release: Optional[Mapping[str, str]] = None
+) -> str:
+    """Return this distro's install command for ``packages``, or its generic text.
+
+    The distro comes from os-release ``ID`` then ``ID_LIKE``; ``os_release`` is for tests.
+    """
+    if os_release is None:
+        try:
+            os_release = platform.freedesktop_os_release()
+        except OSError:
+            os_release = {}
+    ids = [os_release.get("ID", ""), *os_release.get("ID_LIKE", "").split()]
+    command = next((_INSTALL_COMMANDS[i] for i in ids if i in _INSTALL_COMMANDS), None)
+    if command is None:
+        return packages[None]
+    return f"{command} {packages[command]}"
 
 
 def is_wayland_session(environ: Optional[Mapping[str, str]] = None) -> bool:
