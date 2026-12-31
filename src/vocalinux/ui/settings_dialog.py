@@ -586,6 +586,24 @@ _MAX_TERMS_DISPLAYED = 500
 # Rows appended per GLib idle slice: building thousands at once stalls the
 # UI the same way an uncapped list would.
 _TERMS_ROWS_PER_IDLE = 150
+# Remote server: the Server URL subtitle carries the missing-URL hint, so it
+# sits with the field the user has to fill in rather than below the group.
+_REMOTE_URL_SUBTITLE = "Remote speech recognition server address"
+_REMOTE_URL_HINT = "✗ Enter a server URL to use Remote API"
+
+
+def _remote_api_url_ready(dialog: "SettingsDialog") -> bool:
+    """Whether the Remote API server URL is filled in, and say so in the row.
+
+    The engine picker and the remote settings handler both ask this, so an
+    empty URL defers the apply the same way and the reason always sits under
+    the field the user has to fill in, not below the whole group.
+    """
+    if dialog.remote_api_url_entry.get_text().strip():
+        dialog.remote_url_row.set_subtitle(_REMOTE_URL_SUBTITLE)
+        return True
+    dialog.remote_url_row.set_subtitle(_REMOTE_URL_HINT)
+    return False
 
 
 def _style_combo(combo: Gtk.ComboBox, width: int = _CONTROL_WIDTH) -> Gtk.ComboBox:
@@ -5044,16 +5062,23 @@ class SettingsDialog(AboutSectionMixin):
         engine_text = self.engine_combo.get_active_text()
         engine = _engine_from_display(engine_text) if engine_text else "vosk"
         if engine == "remote_api":
+            # A connection result from the previous URL is stale now.
+            self.remote_status_label.set_text("")
+            # An empty URL cannot work: keep the hint up and wait for it. The
+            # other fields are saved either way.
+            if not _remote_api_url_ready(self):
+                return
             self._auto_apply_settings()
 
     def _on_test_remote_connection(self, widget):
         """Test remote server connection."""
-        url = self.remote_api_url_entry.get_text().strip()
-        if not url:
-            self.remote_status_label.set_markup(
-                "<span foreground='#c01c28'>✗ Please enter a server URL</span>"
-            )
+        if not _remote_api_url_ready(self):
+            # No server to test: the hint belongs with the field, not under
+            # the group, and any earlier result is stale.
+            self.remote_status_label.set_text("")
             return
+
+        url = self.remote_api_url_entry.get_text().strip()
 
         self.remote_test_btn.set_sensitive(False)
         self.remote_test_btn.set_label("Testing...")
@@ -7009,12 +7034,12 @@ class SettingsDialog(AboutSectionMixin):
             "Supports OpenAI compatible API and whisper.cpp server"
         )
         self.remote_api_url_entry.set_size_request(_CONTROL_WIDTH, -1)
-        remote_url_row = PreferenceRow(
+        self.remote_url_row = PreferenceRow(
             title="Server URL",
-            subtitle="Remote speech recognition server address",
+            subtitle=_REMOTE_URL_SUBTITLE,
             widget=self.remote_api_url_entry,
         )
-        self.remote_server_group.add_row(remote_url_row)
+        self.remote_server_group.add_row(self.remote_url_row)
 
         # API Key
         self.remote_api_key_entry = Gtk.Entry()
@@ -7074,7 +7099,7 @@ class SettingsDialog(AboutSectionMixin):
 
         self.advanced_box.pack_start(self.remote_server_group, False, False, 0)
 
-        # Status label below the group
+        # Connection test result, below the group.
         self.remote_status_label = Gtk.Label(label="", use_markup=True, xalign=0)
         self.remote_status_label.set_margin_start(16)
         self.remote_status_label.set_margin_top(4)
@@ -8455,9 +8480,10 @@ class SettingsDialog(AboutSectionMixin):
         # this the new engine is only displayed: the config and the running
         # recognizer stay on the previous one until some other control is touched,
         # and closing the dialog drops the change silently.
-        if engine == "remote_api" and not self.remote_api_url_entry.get_text().strip():
+        if engine == "remote_api" and not _remote_api_url_ready(self):
             # Applying now would only fail validation; _on_remote_api_settings_changed
-            # applies once the server URL is filled in.
+            # applies once the server URL is filled in. Say so where the user is
+            # looking, or closing the dialog reverts the engine without a word.
             return
         self._auto_apply_settings()
 
@@ -9016,6 +9042,11 @@ class SettingsDialog(AboutSectionMixin):
             self.model_info_card.hide()
             self.remote_server_group.show_all()
             self.remote_status_label.show()
+            # The Server URL subtitle follows the field, and this is the one
+            # place every engine-UI refresh goes through: a gateway preset
+            # fills the URL with the handlers suppressed, and a dialog opened
+            # on a saved Remote API engine can start with an empty URL.
+            _remote_api_url_ready(self)
         else:
             self.model_row.show_all()
             if engine == "whisper_cpp":
