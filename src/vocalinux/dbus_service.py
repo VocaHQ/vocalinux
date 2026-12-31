@@ -41,16 +41,17 @@ _INTROSPECTION_XML = """
 class VocalinuxDBusService:
     """Owns the Vocalinux session-bus name and dispatches control methods.
 
-    Method calls are marshalled onto the GLib/GTK main thread via
-    :func:`GLib.idle_add` before the callbacks run, so recognition start/stop
-    happens on the same thread as the rest of the tray indicator.
+    Each call is queued onto the GLib/GTK main loop with :func:`GLib.idle_add`
+    and answered right away; the callback runs later on the main loop. The
+    callbacks must therefore return quickly: the tray's stop only requests
+    the stop and leaves the final transcription to a worker.
 
     Usage::
 
         service = VocalinuxDBusService(
             on_toggle=indicator._toggle_recognition,
-            on_start=indicator._start_recognition,
-            on_stop=indicator._stop_recognition,
+            on_start=indicator._external_start,
+            on_stop=indicator._external_stop,
         )
         # ... later, on shutdown:
         service.shutdown()
@@ -142,8 +143,8 @@ class VocalinuxDBusService:
             )
             return
 
-        # Marshal onto the GTK main thread; recognition start/stop is expected
-        # to run there, matching the rest of the tray indicator.
+        # Queue the callback on the GTK main loop and reply now: the reply only
+        # confirms the command was accepted, not that it has taken effect.
         GLib.idle_add(self._invoke, callback)
         invocation.return_value(None)
 

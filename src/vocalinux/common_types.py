@@ -110,6 +110,14 @@ class SpeechRecognitionManagerProtocol(Protocol):
         """Stop the speech recognition process."""
         ...
 
+    def request_stop(self) -> bool:
+        """Stop the current session on a worker thread without waiting for it.
+
+        Waits only if no thread can be started. True means the request was
+        accepted, False that it was skipped (idle, or already stopping).
+        """
+        ...
+
     def has_pending_transcription(self) -> bool:
         """Return True while the recognition worker may still deliver text to text callbacks."""
         ...

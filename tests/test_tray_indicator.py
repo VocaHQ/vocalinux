@@ -244,14 +244,16 @@ class TestTrayIndicator(unittest.TestCase):
         """Test toggling recognition state from LISTENING."""
         self.mock_speech_engine.state = self.RecognitionState.LISTENING
         self.tray_indicator._toggle_recognition()
-        self.mock_speech_engine.stop_recognition.assert_called_once()
+        self.mock_speech_engine.request_stop.assert_called_once_with()
+        self.mock_speech_engine.stop_recognition.assert_not_called()
         self.mock_speech_engine.start_recognition.assert_not_called()
 
     def test_toggle_recognition_from_processing(self) -> None:
         """Test toggling recognition state from PROCESSING."""
         self.mock_speech_engine.state = self.RecognitionState.PROCESSING
         self.tray_indicator._toggle_recognition()
-        self.mock_speech_engine.stop_recognition.assert_called_once()
+        self.mock_speech_engine.request_stop.assert_called_once_with()
+        self.mock_speech_engine.stop_recognition.assert_not_called()
         self.mock_speech_engine.start_recognition.assert_not_called()
         self.mock_speech_engine.cancel_transcription.assert_not_called()
 
@@ -388,7 +390,8 @@ class TestTrayIndicator(unittest.TestCase):
         self.mock_speech_engine.state = self.RecognitionState.LISTENING
         self.mock_speech_engine.stop_recognition.reset_mock()
         self.tray_indicator._on_stop_clicked(None)
-        self.mock_speech_engine.stop_recognition.assert_called_once()
+        self.mock_speech_engine.request_stop.assert_called_once_with()
+        self.mock_speech_engine.stop_recognition.assert_not_called()
 
     def test_on_recognition_state_changed(self):
         """Test state change callback invokes update_ui via GLib.idle_add."""

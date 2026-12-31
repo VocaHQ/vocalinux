@@ -810,7 +810,8 @@ class TrayIndicator:
             if self.speech_engine.state == RecognitionState.IDLE:
                 self.speech_engine.start_recognition()
             else:
-                self.speech_engine.stop_recognition()
+                # Runs on the GTK main loop for D-Bus Toggle; do not wait for the transcript.
+                self.speech_engine.request_stop()
 
     def _start_recognition(self) -> None:
         """Start voice recognition (for push-to-talk mode)."""
@@ -952,11 +953,15 @@ class TrayIndicator:
                 self.speech_engine.start_recognition()
 
     def _external_stop(self) -> None:
-        """Stop recognition for an external (D-Bus or tray menu) trigger."""
+        """Stop recognition for an external (D-Bus or tray menu) trigger.
+
+        Runs on the GTK main loop, so it only requests the stop: waiting for
+        the final transcript here would freeze the tray and the D-Bus service.
+        """
         with self._ptt_lock:
             self._ptt_owner = None
             if self.speech_engine.state != RecognitionState.IDLE:
-                self.speech_engine.stop_recognition()
+                self.speech_engine.request_stop()
 
     def _stop_recognition(self) -> None:
         """Stop voice recognition (for push-to-talk mode)."""

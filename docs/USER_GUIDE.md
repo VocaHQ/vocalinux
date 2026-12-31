@@ -144,10 +144,16 @@ listener stops, and a running instance exposes a D-Bus service on the session
 bus (`com.vocalinux.Vocalinux`). The CLI can forward commands to it:
 
 ```bash
-vocalinux --toggle   # start if idle, stop if active
+vocalinux --toggle   # start if idle; stop while recording; cancel the pending text while finishing
 vocalinux --start    # start voice typing
 vocalinux --stop     # stop voice typing
 ```
+
+`--stop` returns before the last words are transcribed. If a script sends
+`--start` or `--toggle` right after `--stop`, while that final transcript is
+still pending, `--start` is ignored and `--toggle` cancels the pending text,
+like the recording shortcut. Text already handed off for typing can still
+appear. The command only confirms that Vocalinux received it.
 
 Then bind a compositor shortcut to `vocalinux --toggle` on a native install.
 For Flatpak, bind the `gdbus` command in
