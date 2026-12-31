@@ -41,6 +41,8 @@ for _var in (
     "XDG_SESSION_TYPE",
     "XDG_SESSION_DESKTOP",
     "DESKTOP_SESSION",
+    "GDMSESSION",
+    "KDE_FULL_SESSION",
     "WAYLAND_DISPLAY",
 ):
     os.environ.pop(_var, None)
