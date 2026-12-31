@@ -186,13 +186,18 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertEqual(window.wm_class, "konsole")
         self.assertTrue(looks_like_terminal(window))
 
-    def _xprop_window(self, instance: str, wm_class: str, process: str = "") -> FocusedWindow:
+    def _xprop_window(
+        self, instance: str, wm_class: str, process: str = "", executable: str = ""
+    ) -> FocusedWindow:
         module = "vocalinux.text_injection.focused_window"
         output = f'WM_CLASS(STRING) = "{instance}", "{wm_class}"'
         with (
             patch(f"{module}.shutil.which", return_value="xprop"),
             patch(f"{module}._run_text", side_effect=["12345", "title", "77", output]),
             patch(f"{module}._process_name_for_pid", return_value=process),
+            patch(
+                "os.readlink", return_value=executable, side_effect=None if executable else OSError
+            ),
         ):
             window = _focused_window_x11()
         assert window is not None
@@ -207,6 +212,15 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "Xedit", "xedit")))
         self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "WorkProfile", "xedit")))
         self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "WorkProfile", "gedit")))
+        editor = self._xprop_window("xterm", "WorkProfile", "editor", "/usr/bin/xedit")
+        self.assertFalse(looks_like_terminal(editor))
+
+    def test_xprop_known_terminal_process_wins_over_custom_class(self) -> None:
+        self.assertTrue(looks_like_terminal(self._xprop_window("xterm", "Xedit", "xterm")))
+
+    def test_xprop_terminal_started_through_symlink(self) -> None:
+        window = self._xprop_window("xterm", "WorkProfile", "workterm", "/usr/bin/xterm")
+        self.assertTrue(looks_like_terminal(window))
 
     def test_xprop_terminal_detection_without_process_name(self) -> None:
         """Recognize a terminal with a custom instance or class, but never an IDE."""
@@ -223,6 +237,7 @@ class TestGetFocusedWindow(unittest.TestCase):
             ("", "XTerm", True),
             ("xterm", "Code", False),
             ("xterm", "", True),
+            ("org.kde.konsole", "", True),
         ):
             with self.subTest(instance=instance, window_class=window_class):
                 window = self._xprop_window(instance, window_class)

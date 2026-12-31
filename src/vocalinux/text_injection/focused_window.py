@@ -160,6 +160,9 @@ def looks_like_terminal(window: FocusedWindow) -> bool:
     because window title matching is too noisy (``terminal.py``, "Terminal"
     sidebars, and similar).
     """
+    # An X11 client can override its class (e.g. xterm -class Xedit).
+    if window.wm_instance and _normalize_token(window.process_name) in TERMINAL_APP_TOKENS:
+        return True
     tokens = _identity_tokens(window)
     if tokens & _NESTED_TERMINAL_HOSTS:
         return False
@@ -269,11 +272,26 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
     title = _run_text(["xdotool", "getwindowname", window_id], env)
     pid = _run_text(["xdotool", "getwindowpid", window_id], env)
     instance, wm_class = _read_wm_class_fields(window_id, env, xdotool_fallback=True)
+    process_name = _process_name_for_pid(pid)
+    # /proc/<pid>/comm may be the symlink used to launch the terminal. Verify
+    # against the executable before trusting a user-selected instance name.
+    if (
+        process_name
+        and _normalize_token(instance) in TERMINAL_APP_TOKENS
+        and _normalize_token(process_name) not in TERMINAL_APP_TOKENS
+    ):
+        try:
+            executable = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+        except OSError:
+            pass
+        else:
+            if _normalize_token(executable) in TERMINAL_APP_TOKENS:
+                process_name = executable
     return FocusedWindow(
         wm_instance=instance,
-        wm_class=wm_class,
+        wm_class=wm_class or instance,
         title=title,
-        process_name=_process_name_for_pid(pid),
+        process_name=process_name,
     )
 
 
