@@ -33,6 +33,10 @@ vocalinux
 4. Reset a bad device index: set `audio.device_index` to `null` in `~/.config/vocalinux/config.json`
 5. Bluetooth mics: try a wired device to isolate SCO capture issues
 
+### Flatpak missing “System audio” inputs
+
+If your Flatpak lacks PipeWire access, update first. The 0.19.0 release can record the microphone instead. On builds with #1119 and #1120, you can grant access with `flatpak override --user --filesystem=xdg-run/pipewire-0 com.vocalinux.Vocalinux`. Restart Vocalinux and select the output under **Settings → Audio → Input Device**. Depending on host policy, this also exposes other apps’ streams and video nodes without a portal prompt. [Revoking access](../packaging/flatpak/README.md#system-audio-pipewire-socket) leaves a deny rule that survives updates.
+
 ### Microphone Stalled
 
 A **Microphone Stalled** notification means the selected input stopped delivering

@@ -63,6 +63,29 @@ Permissions: `--socket=wayland` (clipboard), `--socket=x11` (xdotool fallback),
 `--device=all` (evdev hotkeys + uinput for the ydotool fallback; Flatpak has
 no narrower uinput flag).
 
+## System audio (PipeWire socket)
+
+**Settings → Audio → Input Device** lists each output as "System audio: …" next to the
+microphones, so you can dictate from whatever is playing. It uses the runtime's
+own `pw-dump` (to list outputs) and `pw-record` (to record an output's
+monitor), which need the PipeWire socket. `--socket=pulseaudio` alone does not
+share it, so the manifest also grants `--filesystem=xdg-run/pipewire-0`.
+
+That socket gives the app direct access to the PipeWire graph, not only audio:
+depending on the host's WirePlumber policy it can see and open other nodes, including
+camera and screen-cast video, without going through a portal. It is a standing
+permission of the installed app, not a portal prompt granted per session. To
+revoke it:
+
+```bash
+flatpak override --user --nofilesystem=xdg-run/pipewire-0 com.vocalinux.Vocalinux
+```
+
+Without the socket, microphones keep working through `--socket=pulseaudio`;
+the "System audio" entries disappear, friendly ALSA names may be missing, and
+the log warns that `pw-dump` could not connect. `flatpak override --user --reset com.vocalinux.Vocalinux`
+restores the manifest's permissions (it drops every user override for the app).
+
 ## Running without device access
 
 To disable device access while keeping GPU support for Vulkan whisper.cpp, run:
@@ -184,6 +207,7 @@ Release `.flatpak` assets are the supported paths.
 
 - Runtime / SDK: `org.gnome.Platform//50`, `org.gnome.Sdk//50`
 - Mic: `--socket=pulseaudio` · GPU: `--device=dri` · models: `--share=network`
+- System audio: `--filesystem=xdg-run/pipewire-0` (full PipeWire graph; see above for scope and how to revoke)
 - Input: `--device=all` for evdev hotkeys on Wayland/XWayland and the ydotool/`uinput` fallback; native X11 hotkeys use pynput through `--socket=x11`
 - Injection: RemoteDesktop portal first; packaged `wl-copy`, `ydotool`/`ydotoold`, plus `xdotool`/`xsel` fallback
 - Display: `--socket=wayland` (clipboard) and `--socket=x11` (xdotool fallback)
