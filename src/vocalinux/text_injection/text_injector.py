@@ -152,6 +152,11 @@ class _PartiallyTyped(subprocess.CalledProcessError):
         super().__init__(cause.returncode, cause.cmd, output=cause.output, stderr=cause.stderr)
         self.typed = typed
 
+    @classmethod
+    def from_spawn_error(cls, typed: int, error: OSError) -> "_PartiallyTyped":
+        """A tool that failed to start typed nothing, so the ``typed`` prefix still stands."""
+        return cls(typed, subprocess.CalledProcessError(127, error.filename, stderr=str(error)))
+
 
 @dataclass(frozen=True)
 class _BinaryClipboardContent:
@@ -1864,6 +1869,10 @@ class TextInjector:
                         except _PartiallyTyped as nested:
                             # Keep the count relative to the original text.
                             raise _PartiallyTyped(typed + nested.typed, nested) from nested
+                        except OSError as nested:
+                            if typed:
+                                raise _PartiallyTyped.from_spawn_error(typed, nested) from nested
+                            raise
                         except _XWaylandNonAsciiError as nested:
                             raise _XWaylandNonAsciiError(
                                 str(nested),
@@ -2234,6 +2243,11 @@ class TextInjector:
                         # typed counts only completed chunks, so the
                         # clipboard fallback gets the untyped remainder.
                         raise _PartiallyTyped(typed, chunk_error) from chunk_error
+                except OSError as spawn_error:
+                    # The tool never started; earlier segments are still on screen.
+                    if typed:
+                        raise _PartiallyTyped.from_spawn_error(typed, spawn_error) from spawn_error
+                    raise
                 except subprocess.TimeoutExpired:
                     if retry < max_retries:
                         logger.warning(
@@ -2885,11 +2899,12 @@ class TextInjector:
                 env=host_env(env),
             )
             logger.info(f"Text injected via clipboard paste: '{text[:20]}...' ({len(text)} chars)")
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
             logger.warning(f"Paste simulation failed: {e}")
             # timeout=3 SIGKILLs the ydotool client. ydotoold keeps any keys it
             # already applied, so a virtual Ctrl can stay held until logout (#658).
-            if paste_cmd:
+            # A chord that failed to start (OSError) pressed nothing to release.
+            if paste_cmd and not isinstance(e, OSError):
                 self._ydotool_release_paste_keys(paste_cmd)
             with self._state_lock:
                 stale = generation != self._clipboard_restore_generation
@@ -3407,6 +3422,10 @@ class TextInjector:
                 except _PartiallyTyped as nested:
                     # Keep the count relative to the original text.
                     raise _PartiallyTyped(typed_prefix + nested.typed, nested) from nested
+                except OSError as nested:
+                    if typed_prefix:
+                        raise _PartiallyTyped.from_spawn_error(typed_prefix, nested) from nested
+                    raise
                 except _XWaylandNonAsciiError as nested:
                     raise _XWaylandNonAsciiError(
                         str(nested),
@@ -3474,14 +3493,19 @@ class TextInjector:
                 logger.error(f"{self.wayland_tool} type timed out; text may be partially typed")
                 raise
             except subprocess.CalledProcessError as e:
-                if i > 0:
-                    # Earlier chunks are already on screen; let the caller
-                    # continue from the untyped remainder.
+                if typed_prefix + i:
+                    # Earlier chunks or the portal's prefix are already on
+                    # screen; let the caller continue from the untyped remainder.
                     raise _PartiallyTyped(typed_prefix + i, e) from e
                 # Re-raise with stderr preserved for better diagnostics
                 raise subprocess.CalledProcessError(
                     e.returncode, e.cmd, output=e.output, stderr=e.stderr
                 ) from e
+            except OSError as e:
+                if typed_prefix + i:
+                    # The tool never started, so only what came before arrived.
+                    raise _PartiallyTyped.from_spawn_error(typed_prefix + i, e) from e
+                raise
 
         logger.info(
             f"Text injected using {self.wayland_tool}: '{text[:20]}...' ({len(text)} chars)"
