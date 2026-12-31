@@ -324,9 +324,37 @@ class TestDownload:
         self._run(tray_indicator, tray, recommendation)
 
         tray.config_manager.set_model_size_for_engine.assert_not_called()
-        # The engine must not keep reporting progress to a finished download.
-        tray.speech_engine.set_download_progress_callback.assert_called_with(None)
         assert tray._model_download_active is False
+
+    def test_download_progress_never_touches_the_notification(
+        self, tray_indicator, tray, recommendation
+    ):
+        """KDE pops a fresh notification for every refresh of an expired one.
+
+        So a whole download shows the start notification and one final one,
+        however many progress reports the engine makes.
+        """
+        callbacks = []
+        tray.speech_engine.set_download_progress_callback.side_effect = callbacks.append
+
+        def fake_reconfigure(**kwargs):
+            for cb in callbacks:
+                if cb is not None:
+                    for i in range(100):
+                        cb(i / 100, 10.0, f"{i}%")
+
+        tray.speech_engine.reconfigure.side_effect = fake_reconfigure
+
+        with patch.object(tray_indicator, "notifications") as mock_notifications:
+            with patch.object(tray_indicator, "GLib") as glib:
+                glib.idle_add.side_effect = lambda func, *args: func(*args)
+                tray_indicator.TrayIndicator._run_recommended_model_download(
+                    tray, "whisper_cpp", recommendation, object()
+                )
+
+        mock_notifications.update.assert_not_called()
+        titles = [call.args[0] for call in mock_notifications.notify.call_args_list]
+        assert titles == ["Speech model ready"]
 
     def test_the_first_notification_is_created_on_the_main_loop(
         self, tray_indicator, tray, recommendation
@@ -352,13 +380,6 @@ class TestDownload:
         to idle_add directly would re-show the notification on every idle cycle.
         """
         results = []
-
-        def fake_reconfigure(**kwargs):
-            # Progress arrives while the download inside reconfigure() runs.
-            on_progress = tray.speech_engine.set_download_progress_callback.call_args[0][0]
-            on_progress(0.5, 10.0, "50%")
-
-        tray.speech_engine.reconfigure.side_effect = fake_reconfigure
 
         with patch.object(tray_indicator, "notifications") as mock_notifications:
             mock_notifications.update.return_value = True
