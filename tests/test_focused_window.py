@@ -219,8 +219,11 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertTrue(looks_like_terminal(self._xprop_window("xterm", "Xedit", "xterm")))
 
     def test_xprop_terminal_started_through_symlink(self) -> None:
-        window = self._xprop_window("xterm", "WorkProfile", "workterm", "/usr/bin/xterm")
-        self.assertTrue(looks_like_terminal(window))
+        work = self._xprop_window("xterm", "WorkProfile", "workterm", "/usr/bin/xterm")
+        home = self._xprop_window("xterm", "WorkProfile", "hometerm", "/usr/bin/xterm")
+        self.assertTrue(looks_like_terminal(work))
+        self.assertTrue(looks_like_terminal(home))
+        self.assertNotEqual(work.identity_blob(), home.identity_blob())
 
     def test_xprop_terminal_detection_without_process_name(self) -> None:
         """Recognize a terminal with a custom instance or class, but never an IDE."""

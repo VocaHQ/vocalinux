@@ -114,6 +114,8 @@ class FocusedWindow:
     title: str = ""
     process_name: str = ""
     wm_instance: str = ""
+    # Only for shortcut detection. Distinct launch names may share a binary.
+    executable_name: str = ""
 
     def identity_blob(self, *, include_instance: bool = True) -> str:
         """Return a lowercase blob of app identity fields, excluding the title."""
@@ -161,7 +163,8 @@ def looks_like_terminal(window: FocusedWindow) -> bool:
     sidebars, and similar).
     """
     # An X11 client can override its class (e.g. xterm -class Xedit).
-    if window.wm_instance and _normalize_token(window.process_name) in TERMINAL_APP_TOKENS:
+    process = window.executable_name or window.process_name
+    if window.wm_instance and _normalize_token(process) in TERMINAL_APP_TOKENS:
         return True
     tokens = _identity_tokens(window)
     if tokens & _NESTED_TERMINAL_HOSTS:
@@ -273,6 +276,7 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
     pid = _run_text(["xdotool", "getwindowpid", window_id], env)
     instance, wm_class = _read_wm_class_fields(window_id, env, xdotool_fallback=True)
     process_name = _process_name_for_pid(pid)
+    executable_name = ""
     # /proc/<pid>/comm may be the symlink used to launch the terminal. Verify
     # against the executable before trusting a user-selected instance name.
     if (
@@ -281,13 +285,11 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
         and _normalize_token(process_name) not in TERMINAL_APP_TOKENS
     ):
         try:
-            executable = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+            executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
         except OSError:
             pass
-        else:
-            if _normalize_token(executable) in TERMINAL_APP_TOKENS:
-                process_name = executable
     return FocusedWindow(
+        executable_name=executable_name,
         wm_instance=instance,
         wm_class=wm_class or instance,
         title=title,
