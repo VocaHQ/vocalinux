@@ -23,7 +23,7 @@ finish-args:
   # Microphone capture (works against PulseAudio and PipeWire-pulse).
   - --socket=pulseaudio
   # System-audio capture: pw-dump lists sinks, pw-record records their monitor.
-  # This exposes the whole PipeWire graph (video nodes too), bypassing portals.
+  # Direct access to the PipeWire graph (video nodes too, subject to host policy), bypassing portals.
   # Revoke: flatpak override --user --nofilesystem=xdg-run/pipewire-0 com.vocalinux.Vocalinux
   - --filesystem=xdg-run/pipewire-0
   # GPU render node for the Vulkan-accelerated whisper.cpp build.

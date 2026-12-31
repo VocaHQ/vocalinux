@@ -71,8 +71,8 @@ own `pw-dump` (to list outputs) and `pw-record` (to record an output's
 monitor), which need the PipeWire socket. `--socket=pulseaudio` alone does not
 share it, so the manifest also grants `--filesystem=xdg-run/pipewire-0`.
 
-That socket gives the app the whole PipeWire graph, not only audio: depending
-on the host's WirePlumber policy it can see and open other nodes, including
+That socket gives the app direct access to the PipeWire graph, not only audio:
+depending on the host's WirePlumber policy it can see and open other nodes, including
 camera and screen-cast video, without going through a portal. It is a standing
 permission of the installed app, not a portal prompt granted per session. To
 revoke it:
@@ -82,8 +82,8 @@ flatpak override --user --nofilesystem=xdg-run/pipewire-0 com.vocalinux.Vocalinu
 ```
 
 Without the socket, microphones keep working through `--socket=pulseaudio`;
-only the "System audio" entries disappear, and the log says once that
-`pw-dump` could not connect. `flatpak override --user --reset com.vocalinux.Vocalinux`
+the "System audio" entries disappear, friendly ALSA names may be missing, and
+the log warns that `pw-dump` could not connect. `flatpak override --user --reset com.vocalinux.Vocalinux`
 restores the manifest's permissions (it drops every user override for the app).
 
 ## Running without device access
