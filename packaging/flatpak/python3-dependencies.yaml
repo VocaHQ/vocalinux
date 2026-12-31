@@ -19,14 +19,14 @@ modules:
       # the offline Flatpak build, so inject the version explicitly. --no-same-owner
       # stops GNU tar from trying to restore the archive's uid inside the build
       # sandbox (where chown to an arbitrary uid is not permitted).
-      - tar --no-same-owner -xzf pywhispercpp-1.5.0.tar.gz
+      - tar --no-same-owner -xzf pywhispercpp-1.5.1.tar.gz
       # The build runs under --no-build-isolation, where setuptools-scm is absent,
       # so a replace that matched nothing would not fail -- it would produce a wheel
       # carrying version 0.0.0. recognition_manager.py reads that metadata and
       # degrades GPU context_params below the floor in pyproject.toml, silently.
       # Assert the shape instead.
-      - python3 -c "from pathlib import Path; p = Path('pywhispercpp-1.5.0/setup.py'); s = p.read_text(); n = 'setup(\\n    name=\"pywhispercpp\",'; assert n in s, 'pywhispercpp setup.py no longer matches the injection point'; p.write_text(s.replace(n, n + '\\n    version=\"1.5.0\",'))"
-      - tar --owner=0 --group=0 -czf pywhispercpp-1.5.0.tar.gz pywhispercpp-1.5.0
+      - python3 -c "from pathlib import Path; p = Path('pywhispercpp-1.5.1/setup.py'); s = p.read_text(); n = 'setup(\\n    name=\"pywhispercpp\",'; assert n in s, 'pywhispercpp setup.py no longer matches the injection point'; p.write_text(s.replace(n, n + '\\n    version=\"1.5.1\",'))"
+      - tar --owner=0 --group=0 -czf pywhispercpp-1.5.1.tar.gz pywhispercpp-1.5.1
       # GGML_NATIVE is ggml's default and compiles libggml-cpu with
       # -march=native, so the package inherits whichever instruction set the
       # Flatpak builder has. An AVX-512 builder ships a binary that SIGILLs on
@@ -35,7 +35,11 @@ modules:
       # GGML_* SIMD option on and still compiles -mavx2 -mfma, dying the same
       # way on pre-Haswell CPUs (#957). Each option is pinned off for the
       # plain x86-64 baseline.
-      - PYWHISPERCPP_VERSION=1.5.0 NO_REPAIR=1 GGML_VULKAN=1 CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF" pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
+      # ggml's Vulkan shader generator logs a failed fork() and goes on without
+      # that shader, so a builder short of processes links a libggml-vulkan with
+      # undefined symbols. Each shader target runs up to 16 compilers; keep the
+      # number of targets in flight low.
+      - CMAKE_BUILD_PARALLEL_LEVEL=2 PYWHISPERCPP_VERSION=1.5.1 NO_REPAIR=1 GGML_VULKAN=1 CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF" pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
         --prefix=${FLATPAK_DEST} "pywhispercpp" --no-build-isolation
       # whisper.cpp installs its shared libraries next to the extension module.
       # Symlink them onto the default loader path so the extension resolves them
@@ -48,6 +52,9 @@ modules:
         find "${sitedir}" -maxdepth 2 \( -name 'libggml*.so*' -o -name 'libwhisper*.so*' \) \
           -exec ln -sf {} "${FLATPAK_DEST}/lib/" \;
         ls -l "${FLATPAK_DEST}/lib/" | grep -E 'libggml|libwhisper' || true
+      # Fail here, before the module is cached, if a library has missing symbols:
+      # available_engines() would hide the ImportError and drop whisper.cpp.
+      - python3 -c "from pywhispercpp.model import Model"
     sources:
       - &id002
         type: file
@@ -69,8 +76,8 @@ modules:
         url: https://files.pythonhosted.org/packages/19/a9/c34aebedd3a4c9afe5101b1b8713710b3fec18087c8a36c35d2f909861bd/platformdirs-4.11.3-py3-none-any.whl
         sha256: 5ed065d443751de711da036041a7a214122efc4a4de393b3f4137ba5576540e7
       - type: file
-        url: https://files.pythonhosted.org/packages/1c/43/8778f0685a4d32d74efdfa78fc5f745ca9998d96f8121dbf7793db2da5d3/pywhispercpp-1.5.0.tar.gz
-        sha256: 5aa54c73ec96617d97aa519dbbf817e44255eddd9bd52ee1243be61028dbd018
+        url: https://files.pythonhosted.org/packages/9f/35/610787a277e177e6b7983277a35a2969c0876b46c0d889bc6a0c4b4ac4a7/pywhispercpp-1.5.1.tar.gz
+        sha256: 5df897e5dd9d9f16804fc937bd85b9f5880a0b29a55f8843585e0e03d76195e5
       - &id005
         type: file
         url: https://files.pythonhosted.org/packages/a0/f4/c67b0b3f1b9245e8d266f0f112c500d50e5b4e83cb6f3b71b6528104182a/requests-2.34.2-py3-none-any.whl

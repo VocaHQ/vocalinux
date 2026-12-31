@@ -100,6 +100,7 @@ jobs:
           import sherpa_onnx
           import vocalinux.speech_recognition as sr
           from vocalinux.speech_recognition.engines import available_engines
+          from pywhispercpp.model import Model  # noqa: F401; available_engines() hides its ImportError
 
           assert hasattr(sherpa_onnx, "OfflineRecognizer"), "sherpa_onnx missing OfflineRecognizer"
           engines = available_engines()

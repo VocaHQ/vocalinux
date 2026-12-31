@@ -109,8 +109,8 @@ checkout_pinned() {
   mkdir -p "$dest"
   git -C "$dest" init -q
   git -C "$dest" remote add origin "$(pin_field "$name" 4)"
-  git -C "$dest" fetch -q --depth 1 origin "$commit"
-  git -C "$dest" checkout -q FETCH_HEAD
+  git -C "$dest" fetch -q --depth 1 origin "$commit" || return 1
+  git -C "$dest" checkout -q "$commit"
 }
 
 # Seed typelibs Vocalinux imports directly, plus transitive GIR deps that Gtk
@@ -402,10 +402,22 @@ ensure_vulkan_headers() {
   VULKAN_INCLUDE_DIR="$WORKDIR/vulkan-headers/include"
   if [ ! -d "$VULKAN_INCLUDE_DIR" ]; then
     echo "== Fetching pinned Vulkan headers =="
-    checkout_pinned vulkan-headers "$WORKDIR/vulkan-headers"
+    checkout_pinned vulkan-headers "$WORKDIR/vulkan-headers" || return 1
   fi
   echo "  $(sed -n 's/.*VK_HEADER_VERSION \([0-9]*\).*/vulkan headers 1.x.\1/p' \
     "$VULKAN_INCLUDE_DIR/vulkan/vulkan_core.h" | head -1)"
+  # ggml-vulkan needs SPIRV-Headers' CMake package config, which only an
+  # install generates; the base image packages none (see the pin).
+  SPIRV_HEADERS_PREFIX="$WORKDIR/spirv-headers-prefix"
+  if [ ! -f "$SPIRV_HEADERS_PREFIX/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake" ]; then
+    echo "== Installing pinned SPIRV-Headers =="
+    # Called under `if !`, where set -e is off: each step returns on its own.
+    checkout_pinned spirv-headers "$WORKDIR/spirv-headers" || return 1
+    cmake -S "$WORKDIR/spirv-headers" -B "$WORKDIR/spirv-headers/build" -G Ninja \
+      -DSPIRV_HEADERS_ENABLE_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$SPIRV_HEADERS_PREFIX" >/dev/null || return 1
+    cmake --install "$WORKDIR/spirv-headers/build" >/dev/null || return 1
+  fi
+  echo "  spirv-headers: $SPIRV_HEADERS_PREFIX"
 }
 
 remove_appdir_pywhispercpp() {
@@ -451,9 +463,12 @@ _install_pinned_pywhispercpp() {
        found {exit}' "$REPO_ROOT/requirements/vad.txt" > "$WORKDIR/pywhispercpp.txt"
   # Hosts that default cc/c++ to clang (this Cloud Agent image) fail the
   # CMAKE C++ compiler test: clang does not search gcc's libstdc++ path.
+  # ggml-vulkan finds SPIRV-Headers' package but never links its target, so
+  # the headers have to be on the compiler's own search path as well.
   CC="${CC:-gcc}" CXX="${CXX:-g++}" \
+    CPLUS_INCLUDE_PATH="${SPIRV_HEADERS_PREFIX:+$SPIRV_HEADERS_PREFIX/include${CPLUS_INCLUDE_PATH:+:}}${CPLUS_INCLUDE_PATH:-}" \
     GGML_VULKAN="${GGML_VULKAN:-0}" \
-    CMAKE_ARGS="-DCMAKE_INSTALL_RPATH=\$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON $PORTABLE_GGML_CMAKE_ARGS${VULKAN_INCLUDE_DIR:+ -DVulkan_INCLUDE_DIR=$VULKAN_INCLUDE_DIR}" \
+    CMAKE_ARGS="-DCMAKE_INSTALL_RPATH=\$ORIGIN -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON $PORTABLE_GGML_CMAKE_ARGS${VULKAN_INCLUDE_DIR:+ -DVulkan_INCLUDE_DIR=$VULKAN_INCLUDE_DIR}${SPIRV_HEADERS_PREFIX:+ -DCMAKE_PREFIX_PATH=$SPIRV_HEADERS_PREFIX}" \
     uv_install --verbose --require-hashes --no-deps \
       --reinstall-package pywhispercpp --no-binary pywhispercpp \
       -r "$WORKDIR/pywhispercpp.txt" >"$pip_log" 2>&1
@@ -495,9 +510,8 @@ _compile_pywhispercpp_vulkan() {
   fi
 
   ensure_build_tools
-  ensure_vulkan_headers
-  if ! ensure_glslc; then
-    echo "Could not provide glslc; ggml cannot compile its Vulkan shaders." >&2
+  if ! ensure_vulkan_headers || ! ensure_glslc; then
+    echo "Could not provide the Vulkan headers or glslc; ggml cannot build its Vulkan backend." >&2
     if [ "$require_vulkan" = "1" ]; then
       exit 1
     fi

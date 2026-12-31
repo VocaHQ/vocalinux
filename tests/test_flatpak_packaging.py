@@ -441,3 +441,56 @@ def test_builder_cache_key_is_a_prefix_the_action_can_restore() -> None:
         "cache-key: flatpak-builder-${{ matrix.arch }}-"
         "${{ hashFiles('packaging/flatpak/**') }}" in WORKFLOW.read_text(encoding="utf-8")
     )
+
+
+def test_spirv_headers_are_built_before_pywhispercpp() -> None:
+    """whisper.cpp's Vulkan backend calls find_package(SPIRV-Headers) since
+    pywhispercpp 1.5.1 and org.gnome.Sdk//50 has no such config, so the module
+    must exist, be pinned, and precede the Python dependencies that build it."""
+    modules = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["modules"]
+    names = [m if isinstance(m, str) else m["name"] for m in modules]
+    assert "spirv-headers" in names, "the Flatpak no longer builds SPIRV-Headers"
+    assert names.index("spirv-headers") < names.index("python3-dependencies.yaml")
+    spirv = modules[names.index("spirv-headers")]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", src.get("sha256", "")) for src in spirv["sources"])
+    assert spirv.get("cleanup") == ["*"], "build-only headers must not ship in /app"
+
+
+def test_spirv_headers_module_installs_the_khronos_archive_with_cmake() -> None:
+    """Only a CMake install of the SPIRV-Headers tree writes the
+    SPIRV-HeadersConfig.cmake that find_package() needs; an empty source list,
+    a non-archive source or another Khronos repository all leave it missing."""
+    modules = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["modules"]
+    (spirv,) = [m for m in modules if isinstance(m, dict) and m["name"] == "spirv-headers"]
+    assert spirv["buildsystem"] in {"cmake", "cmake-ninja"}
+    assert spirv["sources"], "the spirv-headers module has nothing to build"
+    for src in spirv["sources"]:
+        assert src["type"] == "archive"
+        assert re.fullmatch(
+            r"https://github\.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/"
+            r"vulkan-sdk-[0-9.]+\.tar\.gz",
+            src["url"],
+        ), src["url"]
+
+
+def test_the_pywhispercpp_module_fails_on_a_broken_library() -> None:
+    """ggml's Vulkan shader generator skips a shader when fork() fails, so a
+    builder short of processes links a libggml-vulkan with undefined symbols.
+    available_engines() hides the ImportError, so only an import inside the
+    module, after the libraries are linked, stops that build from being cached
+    and shipped without whisper.cpp."""
+    module = re.search(
+        r"^  - name: python3-pywhispercpp$(.*?)(?=^  - name: |\Z)",
+        DEPS_YAML.read_text(encoding="utf-8"),
+        re.M | re.S,
+    )
+    assert module, "the pywhispercpp module is gone; this test needs rewriting"
+    commands = module.group(1).split("    sources:")[0]
+    link = commands.find("ln -sf")
+    check = commands.find('python3 -c "from pywhispercpp.model import Model"')
+    assert link != -1, "the pywhispercpp libraries are no longer linked onto /app/lib"
+    assert check > link, "pywhispercpp is not imported after its libraries are linked"
+    install_line = next(line for line in commands.splitlines() if "pip3 install" in line)
+    assert (
+        "CMAKE_BUILD_PARALLEL_LEVEL=" in install_line
+    ), "the Vulkan shader build runs unbounded and can fail to fork on CI"

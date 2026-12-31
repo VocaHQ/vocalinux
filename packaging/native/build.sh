@@ -81,12 +81,15 @@ python3 -m zipfile -e "$WHEEL" "$PAYLOAD/usr/lib/vocalinux/app/"
 # so there is one wheel per interpreter — plus the pure-Python pynput, per
 # the hashes pinned in requirements/runtime.txt, and merge them flat into
 # the vendor dir. The extension filenames carry their tag
-# (_pywhispercpp.cpython-311-*.so next to .cpython-313-*.so) so all four
+# (_pywhispercpp.cpython-311-*.so next to .cpython-313-*.so) so they all
 # coexist, and the flat layout reproduces what pip would place in
 # site-packages, which is what utils/pywhispercpp_loader.py scans for.
 #
-# VENDOR_PYS tracks requires-python in pyproject.toml and the CI matrix.
-VENDOR_PYS="3.11 3.12 3.13 3.14"
+# VENDOR_PYS starts at requires-python in pyproject.toml, covers the CI
+# matrix, and reaches the newest distro Python in the native-smoke matrix
+# (Fedora 45 ships 3.15): the package runs on whatever /usr/bin/python3 the
+# distro has, so a missing version there means no local engine at all.
+VENDOR_PYS="3.11 3.12 3.13 3.14 3.15"
 PINS_VENDOR="$TOOLS/vendor-requirements.txt"
 awk '/^(pywhispercpp|pynput)==/{p=1} p{print; if ($0 !~ /\\$/) p=0}' \
     "$REPO_ROOT/requirements/runtime.txt" > "$PINS_VENDOR"

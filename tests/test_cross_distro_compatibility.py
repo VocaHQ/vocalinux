@@ -173,11 +173,11 @@ class TestCrossDistroCompatibility:
         assert "patchelf" in pacman_line
         assert "glslang" not in pacman_line
         assert (
-            "Fedora: sudo dnf install vulkan-loader-devel vulkan-tools glslc patchelf"
+            "Fedora: sudo dnf install vulkan-loader-devel spirv-headers-devel vulkan-tools glslc patchelf"
             in install_sh_content
         )
         assert (
-            "Arch: sudo pacman -S vulkan-headers vulkan-tools shaderc patchelf"
+            "Arch: sudo pacman -S vulkan-headers spirv-headers vulkan-tools shaderc patchelf"
             in install_sh_content
         )
         emerge_line = next(

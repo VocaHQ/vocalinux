@@ -305,6 +305,16 @@ install_system_dependencies() {
                 print_info "All required packages are already installed."
             fi
 
+            # Each in its own transaction: a missing or broken optional package
+            # only costs the feature that needs it (spirv-headers: Vulkan).
+            local OPTIONAL_PACKAGE
+            for OPTIONAL_PACKAGE in "${OPTIONAL_SYSTEM_PACKAGES[@]}"; do
+                if ! dnf_package_installed "$OPTIONAL_PACKAGE"; then
+                    $INSTALL_CMD "$OPTIONAL_PACKAGE" &>/dev/null \
+                        || print_warning "Optional package $OPTIONAL_PACKAGE is not available; skipping it."
+                fi
+            done
+
             install_preferred_appindicator "$INSTALL_CMD" "${APPINDICATOR_PACKAGES[0]}" "${APPINDICATOR_PACKAGES[1]}" dnf_package_installed || exit "$EXIT_MISSING_DEPS"
             ;;
 

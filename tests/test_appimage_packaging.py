@@ -1,8 +1,11 @@
 """Regression guards for AppImage packaging."""
 
 import re
+import subprocess
 import tomllib
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APPIMAGE = REPO_ROOT / "packaging" / "appimage"
@@ -410,3 +413,115 @@ def test_setuptools_packages_cover_every_python_subpackage():
     }
     missing = sorted(discovered - declared)
     assert not missing, f"add these to tool.setuptools.packages in pyproject.toml: {missing}"
+
+
+def test_vulkan_rebuild_gets_the_spirv_headers_the_base_image_lacks():
+    """pywhispercpp 1.5.1's ggml-vulkan calls find_package(SPIRV-Headers CONFIG
+    REQUIRED); Ubuntu 22.04 has no such package, so without the pin the Vulkan
+    rebuild fails at configure time (and CI refuses the CPU-only fallback)."""
+    kind, commit, _ = _pins().get("spirv-headers", ("", "", ""))
+    assert kind == "git" and re.fullmatch(r"[0-9a-f]{40}", commit), "SPIRV-Headers is not pinned"
+    text = BUILD_SH.read_text(encoding="utf-8")
+    assert "checkout_pinned spirv-headers" in text
+    cmake_args = " ".join(re.findall(r'CMAKE_ARGS="([^"]*)"', text))
+    assert (
+        "-DCMAKE_PREFIX_PATH=$SPIRV_HEADERS_PREFIX" in cmake_args
+    ), "the pywhispercpp rebuild does not point CMake at the pinned SPIRV-Headers"
+    assert 'CPLUS_INCLUDE_PATH="${SPIRV_HEADERS_PREFIX:+$SPIRV_HEADERS_PREFIX/include' in text, (
+        "ggml-vulkan never links SPIRV-Headers' target; without the include path"
+        " spirv.hpp is not found and the compile fails on 'spv'"
+    )
+
+
+def _bash_function(text: str, name: str) -> str:
+    match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.M | re.S)
+    assert match, f"{name} not found in build.sh"
+    return match.group(0)
+
+
+#: Stand-ins for the network and compiler: checkout_pinned only makes the tree,
+#: cmake --install writes the config under the configured prefix, and
+#: uv_install records the environment the pywhispercpp build would see.
+_SPIRV_STUBS = r"""
+set -eu
+WORKDIR="$1"; REPO_ROOT="$2"; PORTABLE_GGML_CMAKE_ARGS=-DGGML_NATIVE=OFF
+checkout_pinned() {
+  echo "checkout $1" >>"$WORKDIR/log"
+  mkdir -p "$2/include/vulkan"
+  echo '#define VK_HEADER_VERSION 357' >"$2/include/vulkan/vulkan_core.h"
+}
+cmake() {
+  local build="" prefix=""
+  if [ "$1" = --install ]; then
+    prefix="$(cat "$2/prefix")"
+    mkdir -p "$prefix/share/cmake/SPIRV-Headers" "$prefix/include/spirv"
+    touch "$prefix/share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake"
+    return
+  fi
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -B) build="$2"; shift ;;
+      -DCMAKE_INSTALL_PREFIX=*) prefix="${1#-DCMAKE_INSTALL_PREFIX=}" ;;
+    esac
+    shift
+  done
+  mkdir -p "$build"
+  printf '%s' "$prefix" >"$build/prefix"
+}
+uv_install() {
+  printf 'CMAKE_ARGS=%s\nCPLUS_INCLUDE_PATH=%s\n' "$CMAKE_ARGS" "$CPLUS_INCLUDE_PATH" >>"$WORKDIR/log"
+}
+"""
+
+
+def test_installed_spirv_headers_reach_the_pywhispercpp_build(tmp_path):
+    """Run the real ensure_vulkan_headers/_install_pinned_pywhispercpp against
+    stubs: the prefix CMake is pointed at must hold the installed config, its
+    include dir must be on the compiler path next to the caller's, and a second
+    ensure must reuse the install."""
+    text = BUILD_SH.read_text(encoding="utf-8")
+    script = (
+        _SPIRV_STUBS
+        + _bash_function(text, "ensure_vulkan_headers")
+        + _bash_function(text, "_install_pinned_pywhispercpp")
+        + "ensure_vulkan_headers\nensure_vulkan_headers\n"
+        + 'CPLUS_INCLUDE_PATH=/caller/include GGML_VULKAN=1 _install_pinned_pywhispercpp "$WORKDIR/pip.log"\n'
+    )
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(tmp_path), str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    log = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
+    assert log.count("checkout spirv-headers") == 1, log
+    (cmake_args,) = [line for line in log if line.startswith("CMAKE_ARGS=")]
+    prefixes = re.findall(r"-DCMAKE_PREFIX_PATH=(\S+)", cmake_args)
+    assert prefixes, cmake_args
+    assert Path(prefixes[0], "share/cmake/SPIRV-Headers/SPIRV-HeadersConfig.cmake").is_file()
+    assert f"CPLUS_INCLUDE_PATH={prefixes[0]}/include:/caller/include" in log
+
+
+@pytest.mark.parametrize("caller", ["/caller/include", ""])
+def test_cpu_baseline_build_keeps_the_callers_include_path(tmp_path, caller):
+    """Without SPIRV_HEADERS_PREFIX (the CPU fallback) the caller's path passes
+    through untouched: an empty element would put the cwd on GCC's path."""
+    text = BUILD_SH.read_text(encoding="utf-8")
+    script = (
+        _SPIRV_STUBS
+        + _bash_function(text, "_install_pinned_pywhispercpp")
+        + f'CPLUS_INCLUDE_PATH="{caller}" _install_pinned_pywhispercpp "$WORKDIR/pip.log"\n'
+    )
+    result = subprocess.run(
+        ["bash", "-c", script, "bash", str(tmp_path), str(REPO_ROOT)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    log = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
+    assert f"CPLUS_INCLUDE_PATH={caller}" in log, log
+
+
+def test_spirv_headers_pin_is_the_khronos_repository():
+    """A digest from another Khronos repo still looks like a valid git pin."""
+    assert _pins()["spirv-headers"][2] == "https://github.com/KhronosGroup/SPIRV-Headers.git"
