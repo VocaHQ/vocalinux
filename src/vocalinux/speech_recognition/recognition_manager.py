@@ -3927,9 +3927,9 @@ class SpeechRecognitionManager:
         would wait on itself.
 
         Reads without the lifecycle lock: a start holds it through a model
-        reload, and Quit on the GTK loop must not wait for that. request_stop()
-        clears stop_requested only after its stop returns, and stop_owner is
-        never cleared, so a read racing a finishing Stop gets its set event.
+        reload, and Quit on the GTK loop must not wait for that. A concurrent
+        restart can leave the caller holding the previous session's event,
+        which may still be unset.
         """
         session = self._session
         if session.stop_complete.is_set() or session.stop_owner is threading.current_thread():
