@@ -257,7 +257,9 @@ def _resolve_audio_device_selection(
                     return int(idx)
     if saved_raw_name:
         for idx, name, _is_default in devices:
-            if name == saved_raw_name:
+            if name == saved_raw_name and (
+                not named_pipewire_source or is_pipewire_device_index(idx)
+            ):
                 return int(idx)
     if named_pipewire_source:
         source = resolve_pipewire_source(saved_index, saved_raw_name)

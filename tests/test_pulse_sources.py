@@ -943,6 +943,13 @@ class TestUnavailableSavedSystemAudio:
         with patch.object(settings_dialog, "resolve_pipewire_source", return_value=None):
             assert settings_dialog._resolve_audio_device_selection(devices, 5, self._SAVED) is None
 
+    def test_portaudio_device_with_the_same_label_is_not_matched(self) -> None:
+        # A PortAudio input can carry the identical label; only a monitor may match it.
+        settings_dialog = _load_settings_dialog()
+        devices = [(0, "Blue Yeti", True), (5, self._SAVED, False)]
+        with patch.object(settings_dialog, "resolve_pipewire_source", return_value=None):
+            assert settings_dialog._resolve_audio_device_selection(devices, -3, self._SAVED) is None
+
     def test_unnamed_legacy_monitor_matches_the_listed_index_without_a_second_read(
         self,
     ) -> None:
