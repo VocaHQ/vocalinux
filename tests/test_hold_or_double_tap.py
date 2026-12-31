@@ -817,7 +817,7 @@ class TestTrayWiring:
         fake.speech_engine.state = RecognitionState.LISTENING
         TrayIndicator._on_stop_clicked(fake, None)
         assert fake._ptt_owner is None
-        fake.speech_engine.stop_recognition.assert_called_once()
+        fake.speech_engine.request_stop.assert_called_once_with()
 
         fake._ptt_owner = stale
         fake.speech_engine.state = RecognitionState.IDLE

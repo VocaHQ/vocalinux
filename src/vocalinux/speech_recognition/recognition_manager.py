@@ -138,9 +138,13 @@ class _CaptureSession:
     def __init__(self) -> None:
         self.cancel = threading.Event()
         self.capture_finished = threading.Event()
+        # Set when the stopping part of stop_recognition() ends for this session (after its
+        # IDLE callbacks when it published IDLE); not when its text is delivered.
         self.stop_complete = threading.Event()
         self.stop_owner: Optional[threading.Thread] = None
         self.stopping = False
+        # A non-blocking stop is queued for this session (request_stop).
+        self.stop_requested = False
         self.stall_recovery_attempted = False
         self.stall_error: Optional[OSError] = None
         self.device_name = "System Default"
@@ -3653,6 +3657,8 @@ class SpeechRecognitionManager:
                 and not self._session.stop_complete.is_set()
                 and not (self._session_cancel.is_set() and self._session.capture_finished.is_set())
             ):
+                # Also while the previous Stop is still running its IDLE callbacks.
+                logger.info("Cannot start recognition while the previous stop is finishing")
                 return False
             if self._session.dispatching:
                 logger.warning("Cannot start recognition while a previous callback is finishing")
@@ -3907,6 +3913,73 @@ class SpeechRecognitionManager:
                 self._update_state(RecognitionState.IDLE)
 
         self._run_session_worker(session, finish_cancel)
+        return True
+
+    def pending_stop_event(self) -> Optional[threading.Event]:
+        """Return the event set when the current session's Stop finishes stopping.
+
+        Only while a Stop is requested or running and has not finished yet;
+        otherwise None. The event marks the end of the stopping part of
+        stop_recognition() for that session, including its IDLE callbacks when
+        it published IDLE itself. It does not promise that the text was
+        delivered: after a timed-out join the session can still be PROCESSING.
+        Never returns the event of a Stop running on the calling thread, which
+        would wait on itself.
+
+        Reads without the lifecycle lock: a start holds it through a model
+        reload, and Quit on the GTK loop must not wait for that. A concurrent
+        restart can leave the caller holding the previous session's event,
+        which may still be unset.
+        """
+        session = self._session
+        if session.stop_complete.is_set() or session.stop_owner is threading.current_thread():
+            return None
+        if session.stop_requested or session.stop_owner is not None:
+            return session.stop_complete
+        return None
+
+    def request_stop(self) -> bool:
+        """Stop the current session on a worker thread without waiting for it.
+
+        For callers that must not wait for the final transcription, such as
+        the GTK main loop. The request is bound to the session it was made
+        for, so a late worker can never stop a newer recording, and a session
+        has at most one pending request.
+
+        It does not wait for the transcription, but it can wait for
+        the lifecycle lock, like any start or stop. If no thread can be
+        started, the stop runs on the caller and this waits like
+        stop_recognition().
+
+        Returns True when the request was accepted, even if the stop later
+        fails or the session has ended by the time the worker runs. Returns
+        False when it was skipped: nothing is recording, the session already
+        has a pending request, or it is already being stopped.
+        """
+        with self._lifecycle_lock:
+            if not self._owns_session() or self.state == RecognitionState.IDLE:
+                return False
+            session = self._session
+            if session.stop_requested or session.stop_owner is not None:
+                return False
+            session.stop_requested = True
+
+        def stop() -> None:
+            try:
+                self._run_session_worker(session, self.stop_recognition)
+            except Exception:
+                logger.exception("Error while stopping recognition")
+            finally:
+                with self._lifecycle_lock:
+                    session.stop_requested = False
+
+        worker = threading.Thread(target=stop, daemon=True, name="recognition-stop")
+        try:
+            worker.start()
+        except RuntimeError:
+            # Out of threads: stopping late beats leaving the microphone open.
+            logger.exception("Could not start a stop worker; stopping on the caller")
+            stop()
         return True
 
     def stop_recognition(self) -> None:

@@ -162,6 +162,8 @@ _HISTORY_LABEL_MAX_CHARS = 50
 
 # /dev/input settle-detection tuning (used after resume)
 _INPUT_SETTLE_SECONDS = 2
+# How long Quit waits for the stop signal of a Stop sent just before it.
+_STOP_RETURN_WAIT_SECONDS = 9.0
 _INPUT_MONITOR_CAP_SECONDS = 10
 _FALLBACK_KEYBOARD_RESTART_SECONDS = 6
 
@@ -810,7 +812,8 @@ class TrayIndicator:
             if self.speech_engine.state == RecognitionState.IDLE:
                 self.speech_engine.start_recognition()
             else:
-                self.speech_engine.stop_recognition()
+                # Runs on the GTK main loop for D-Bus Toggle; do not wait for the transcript.
+                self.speech_engine.request_stop()
 
     def _start_recognition(self) -> None:
         """Start voice recognition (for push-to-talk mode)."""
@@ -952,11 +955,15 @@ class TrayIndicator:
                 self.speech_engine.start_recognition()
 
     def _external_stop(self) -> None:
-        """Stop recognition for an external (D-Bus or tray menu) trigger."""
+        """Stop recognition for an external (D-Bus or tray menu) trigger.
+
+        Runs on the GTK main loop, so it only requests the stop: waiting for
+        the final transcript here would freeze the tray and the D-Bus service.
+        """
         with self._ptt_lock:
             self._ptt_owner = None
             if self.speech_engine.state != RecognitionState.IDLE:
-                self.speech_engine.stop_recognition()
+                self.speech_engine.request_stop()
 
     def _stop_recognition(self) -> None:
         """Stop voice recognition (for push-to-talk mode)."""
@@ -2008,10 +2015,21 @@ class TrayIndicator:
         """Quit the application."""
         logger.info("Quitting application")
 
-        # stop_recognition is not called here (it would play the stop cue and
-        # join the capture thread). Put the speakers back before the process
-        # exits; a crash that skips this still restores on the next launch.
         engine = getattr(self, "speech_engine", None)
+        # A Stop sent just before Quit runs off the GTK loop. Wait for that session's
+        # stop signal first, as when GTK ran it; a newer session is not stopped.
+        pending_stop = getattr(engine, "pending_stop_event", None)
+        if callable(pending_stop):
+            try:
+                pending = pending_stop()
+                if pending is not None and not pending.wait(_STOP_RETURN_WAIT_SECONDS):
+                    logger.warning("Stop did not finish in time; quitting anyway")
+            except Exception:
+                logger.error("Could not wait for the pending stop while quitting", exc_info=True)
+
+        # Otherwise stop_recognition is not called here (it would play the stop
+        # cue and join the capture thread). Put the speakers back before the
+        # process exits; a crash that skips this still restores on the next launch.
         release = getattr(engine, "release_playback_duck", None)
         if callable(release):
             try:

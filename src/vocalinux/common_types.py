@@ -3,6 +3,7 @@ Common types and type hints for the application.
 This module provides type definitions to avoid circular imports.
 """
 
+import threading
 from enum import Enum, auto
 from typing import Any, Callable, Iterable, Optional, Protocol, runtime_checkable  # noqa: F401
 
@@ -108,6 +109,23 @@ class SpeechRecognitionManagerProtocol(Protocol):
 
     def stop_recognition(self) -> None:
         """Stop the speech recognition process."""
+        ...
+
+    def pending_stop_event(self) -> Optional[threading.Event]:
+        """Return the event set when a requested or running Stop finishes stopping, else None.
+
+        The signal marks the end of stopping, not delivery or saving of the text.
+        Returns None on the thread performing Stop.
+        """
+        ...
+
+    def request_stop(self) -> bool:
+        """Stop the current session on a worker thread without waiting for the transcript.
+
+        May wait for the engine's lock, and runs the stop on the caller
+        if no thread can be started. True means the request was
+        accepted, False that it was skipped (idle, or already stopping).
+        """
         ...
 
     def has_pending_transcription(self) -> bool:

@@ -701,7 +701,8 @@ class TestExternalTriggerHandlers(unittest.TestCase):
         fake = MagicMock()
         fake.speech_engine.state = RecognitionState.LISTENING
         TrayIndicator._external_stop(fake)
-        fake.speech_engine.stop_recognition.assert_called_once_with()
+        fake.speech_engine.request_stop.assert_called_once_with()
+        fake.speech_engine.stop_recognition.assert_not_called()
 
     def test_external_stop_noop_when_idle(self):
         """_external_stop does nothing if recognition is already idle."""
@@ -711,6 +712,7 @@ class TestExternalTriggerHandlers(unittest.TestCase):
         fake = MagicMock()
         fake.speech_engine.state = RecognitionState.IDLE
         TrayIndicator._external_stop(fake)
+        fake.speech_engine.request_stop.assert_not_called()
         fake.speech_engine.stop_recognition.assert_not_called()
 
 
