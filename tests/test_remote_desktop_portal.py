@@ -807,8 +807,61 @@ class TestPortalKeycodePlan:
         portal = portal_client(conn)
         with pytest.raises(RemoteDesktopPortalError) as excinfo:
             portal.inject_text("xAb", [(45, ()), (30, (_SHIFT,)), (48, ())])
-        assert excinfo.value.delivered == 1
-        assert _codes(conn) == [(45, 1), (45, 0), (_SHIFT, 1), (_SHIFT, 0)]
+        # A failed press call does not prove the key never landed.
+        assert excinfo.value.delivered is None
+        assert _codes(conn) == [(45, 1), (45, 0), (_SHIFT, 1), (30, 0), (_SHIFT, 0)]
+
+    @pytest.mark.parametrize(
+        "lost, plan, delivered",
+        [
+            ((_SHIFT, 1), (30, (_SHIFT,)), 1),
+            ((_ALTGR, 1), (46, (_ALTGR,)), 1),
+            ((30, 1), (30, ()), None),
+            ((30, 1), (30, (_SHIFT,)), None),
+        ],
+    )
+    def test_lost_reply_after_accepted_press_releases_it(
+        self,
+        portal_client: PortalFactory,
+        lost: Tuple[int, int],
+        plan: Tuple[int, Tuple[int, ...]],
+        delivered: Optional[int],
+    ) -> None:
+        def _lose_reply(code: int, state: int) -> None:
+            if (code, state) == lost:
+                raise TimeoutError("reply lost after the press was accepted")
+
+        conn = _FakePortalConn(version=2, results=_SESSION_RESULTS, on_keycode=_lose_reply)
+        portal = portal_client(conn)
+        with pytest.raises(RemoteDesktopPortalError) as excinfo:
+            portal.inject_text("xAb", [(45, ()), plan, (48, ())])
+        # An uncertain character is never replayed; a modifier is not a character.
+        assert excinfo.value.delivered == delivered
+        pressed = [*plan[1], plan[0]]
+        pressed = pressed[: pressed.index(lost[0]) + 1]
+        assert _codes(conn) == [
+            (45, 1),
+            (45, 0),
+            *[(code, 1) for code in pressed],
+            *[(code, 0) for code in reversed(pressed)],
+        ]
+        if delivered is None:
+            assert "the character may have been typed" in str(excinfo.value)
+
+    def test_lost_reply_after_a_skipped_char_replays_nothing(
+        self, portal_client: PortalFactory
+    ) -> None:
+        # "\r" has no keysym and is skipped, so the prefix count lags the index.
+        def _lose_reply(code: int, state: int) -> None:
+            if (code, state) == (30, 1):
+                raise TimeoutError("reply lost after the press was accepted")
+
+        conn = _FakePortalConn(version=2, results=_SESSION_RESULTS, on_keycode=_lose_reply)
+        portal = portal_client(conn)
+        with pytest.raises(RemoteDesktopPortalError) as excinfo:
+            portal.inject_text("x\rAb", [(45, ()), None, (30, (_SHIFT,)), (48, ())])
+        assert excinfo.value.delivered is None
+        assert _codes(conn) == [(45, 1), (45, 0), (_SHIFT, 1), (30, 1), (30, 0), (_SHIFT, 0)]
 
     def test_key_release_failure_retries_release_and_counts_the_char(
         self, portal_client: PortalFactory
@@ -1781,12 +1834,34 @@ class TestPortalGoldenSequences:
         conn = _FakePortalConn(
             version=2,
             results=_SESSION_RESULTS,
-            keycode_fail=lambda code, state: (code, state) == (48, 1),
         )
+        portal = portal_client(conn)
+
+        def _expire_after_space(code: int, state: int) -> None:
+            if (code, state) == (57, 0):
+                portal._job_deadline = 0.0
+
+        conn.on_keycode = _expire_after_space
         snapshot = TestPlasmaKeycodePlanSelection._snapshot(TestPlasmaKeycodePlanSelection._US)
-        injector = self._injector(portal_client(conn), snapshot)
+        injector = self._injector(portal, snapshot)
         assert injector._try_inject_with_portal("A b") == (False, "b")
         assert all(kind != "sym" for kind, _, _ in conn.events)
+
+    def test_plasma_lost_reply_on_a_character_replays_nothing(
+        self, portal_client: PortalFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(ti, "_is_kde_plasma_session", lambda: True)
+
+        def _lose_reply(code: int, state: int) -> None:
+            if (code, state) == (48, 1):
+                raise TimeoutError("reply lost after the press was accepted")
+
+        conn = _FakePortalConn(version=2, results=_SESSION_RESULTS, on_keycode=_lose_reply)
+        snapshot = TestPlasmaKeycodePlanSelection._snapshot(TestPlasmaKeycodePlanSelection._US)
+        injector = self._injector(portal_client(conn), snapshot)
+        assert injector._try_inject_with_portal("A bc") == (False, None)
+        # "b" is released once; "c" is never pressed.
+        assert _codes(conn)[-2:] == [(48, 1), (48, 0)]
 
     def test_plasma_lost_transport_replays_nothing(
         self, portal_client: PortalFactory, monkeypatch: pytest.MonkeyPatch

@@ -828,8 +828,10 @@ class RemoteDesktopPortal:
                     try:
                         for code in (*modifiers, keycode):
                             self._check_job_aborted()
-                            self._notify_keycode(code, _KEY_PRESSED)
+                            # A press whose reply is lost may still have landed:
+                            # hold it before the call so cleanup releases it.
                             held.append(code)
+                            self._notify_keycode(code, _KEY_PRESSED)
                             if code != keycode:
                                 self._settle_modifier()
                         delivered = index + 1
@@ -842,6 +844,10 @@ class RemoteDesktopPortal:
                         if not self._release_keycodes(held, modifiers):
                             raise RemoteDesktopPortalError(
                                 f"{e}; a modifier may still be held", delivered=None
+                            ) from e
+                        if keycode in held and delivered <= index:
+                            raise RemoteDesktopPortalError(
+                                f"{e}; the character may have been typed", delivered=None
                             ) from e
                         raise
                     typed_keycodes = True
