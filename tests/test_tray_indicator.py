@@ -1073,6 +1073,27 @@ class TestTrayIndicator(unittest.TestCase):
         config.save_settings.assert_called_once()
         mock_dialog.destroy.assert_called_once()
 
+    def test_tray_dialogs_use_this_distros_install_command(self):
+        self.tray_indicator.config_manager = MagicMock()
+        with (
+            patch(
+                "vocalinux.ui.tray_host.platform.freedesktop_os_release",
+                return_value={"ID": "fedora"},
+            ),
+            patch("vocalinux.ui.tray_indicator.Gtk.MessageDialog") as mock_dialog_cls,
+            patch("vocalinux.ui.tray_indicator.Gtk.CheckButton"),
+        ):
+            self.tray_indicator._show_missing_watcher_dialog()
+            self.tray_indicator._show_appindicator_error_dialog("boom")
+
+        missing, error = (
+            c.args[0] for c in mock_dialog_cls.return_value.format_secondary_text.call_args_list
+        )
+        self.assertIn("  sudo dnf install gnome-shell-extension-appindicator\n", missing)
+        self.assertIn("  sudo dnf install libayatana-appindicator-gtk3\n", error)
+        self.assertIn("  sudo dnf install gnome-shell-extension-appindicator", error)
+        self.assertNotIn("apt", missing + error)
+
     def test_init_indicator_creation_failure_shows_error_dialog(self):
         with patch(
             "vocalinux.ui.tray_indicator.AppIndicator.Indicator.new_with_path",

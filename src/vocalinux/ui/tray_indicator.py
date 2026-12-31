@@ -87,7 +87,13 @@ from .settings_dialog import (
     recommended_model_for_engine,
 )
 from .transcription_history import DEFAULT_MAX_ITEMS, TranscriptionHistory
-from .tray_host import has_xembed_tray, is_wayland_session
+from .tray_host import (
+    APPINDICATOR_EXTENSION,
+    APPINDICATOR_LIBRARY,
+    has_xembed_tray,
+    install_hint,
+    is_wayland_session,
+)
 from .tray_host import tray_host_missing as _tray_host_missing
 from .tray_menu_model import GMenuIndicator
 
@@ -761,11 +767,11 @@ class TrayIndicator:
             "Vocalinux could not detect AppIndicator support in your desktop environment.\n"
             "\n"
             "If you are using GNOME Shell, install the AppIndicator extension:\n"
-            "  sudo apt install gnome-shell-extension-appindicator\n"
+            f"  {install_hint(APPINDICATOR_EXTENSION)}\n"
             "\n"
             "Then log out and back in (or press Alt+F2, type 'r', press Enter).\n"
             "\n"
-            "Keyboard shortcuts will still work even without the tray icon."
+            "Keyboard shortcuts do not depend on the tray icon."
         )
         dont_show_again = Gtk.CheckButton(label="Don't show again")
         dont_show_again.set_margin_top(8)
@@ -792,10 +798,10 @@ class TrayIndicator:
             f"AppIndicator could not be started:\n{error_detail}\n"
             "\n"
             "Make sure the required packages are installed:\n"
-            "  sudo apt install gir1.2-ayatanaappindicator3-0.1\n"
+            f"  {install_hint(APPINDICATOR_LIBRARY)}\n"
             "\n"
             "On GNOME Shell, you also need:\n"
-            "  sudo apt install gnome-shell-extension-appindicator"
+            f"  {install_hint(APPINDICATOR_EXTENSION)}"
         )
         dialog.connect("response", lambda d, _: d.destroy())
         dialog.show()

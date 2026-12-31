@@ -168,3 +168,45 @@ class TestHasXembedTray:
             with patch.object(tray_host.ctypes, "CDLL", return_value=xlib):
                 assert has_xembed_tray() is True
         xlib.XOpenDisplay.assert_called_once_with(b":7")
+
+
+class TestInstallHint:
+    """install_hint() picks the install command from os-release."""
+
+    @pytest.mark.parametrize(
+        "os_release, expected",
+        [
+            ({"ID": "fedora"}, "sudo dnf install gnome-shell-extension-appindicator"),
+            ({"ID": "rocky", "ID_LIKE": "rhel centos fedora"}, "sudo dnf install"),
+            ({"ID": "debian"}, "sudo apt install gnome-shell-extension-appindicator"),
+            ({"ID": "linuxmint", "ID_LIKE": "ubuntu debian"}, "sudo apt install"),
+            ({"ID": "arch"}, "sudo pacman -S gnome-shell-extension-appindicator"),
+            ({"ID": "manjaro", "ID_LIKE": "arch"}, "sudo pacman -S"),
+        ],
+    )
+    def test_known_distro_gets_its_command(self, os_release, expected):
+        hint = tray_host.install_hint(tray_host.APPINDICATOR_EXTENSION, os_release)
+        assert hint.startswith(expected)
+
+    def test_library_package_name_follows_distro(self):
+        hint = tray_host.install_hint(tray_host.APPINDICATOR_LIBRARY, {"ID": "fedora"})
+        assert hint == "sudo dnf install libayatana-appindicator-gtk3"
+
+    @pytest.mark.parametrize("os_release", [{"ID": "opensuse-tumbleweed"}, {}])
+    def test_unknown_distro_gets_generic_text_without_command(self, os_release):
+        hint = tray_host.install_hint(tray_host.APPINDICATOR_EXTENSION, os_release)
+        assert "sudo" not in hint
+        assert "gnome-shell-extension-appindicator" in hint
+
+    def test_reads_os_release_when_not_given(self):
+        with patch.object(
+            tray_host.platform, "freedesktop_os_release", return_value={"ID": "arch"}
+        ):
+            assert tray_host.install_hint(tray_host.APPINDICATOR_EXTENSION).startswith(
+                "sudo pacman -S"
+            )
+
+    def test_missing_os_release_gets_generic_text(self):
+        with patch.object(tray_host.platform, "freedesktop_os_release", side_effect=OSError):
+            hint = tray_host.install_hint(tray_host.APPINDICATOR_EXTENSION)
+        assert "sudo" not in hint
