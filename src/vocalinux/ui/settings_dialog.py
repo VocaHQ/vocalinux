@@ -9042,6 +9042,11 @@ class SettingsDialog(AboutSectionMixin):
             self.model_info_card.hide()
             self.remote_server_group.show_all()
             self.remote_status_label.show()
+            # The Server URL subtitle follows the field, and this is the one
+            # place every engine-UI refresh goes through: a gateway preset
+            # fills the URL with the handlers suppressed, and a dialog opened
+            # on a saved Remote API engine can start with an empty URL.
+            _remote_api_url_ready(self)
         else:
             self.model_row.show_all()
             if engine == "whisper_cpp":
