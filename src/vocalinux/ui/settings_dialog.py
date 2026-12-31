@@ -2717,7 +2717,7 @@ class SettingsDialog(AboutSectionMixin):
         hotkey_listener_update_callback: Optional[Callable[[], None]] = None,
         language_shortcuts_update_callback: Optional[Callable[[], None]] = None,
         history_update_callback: Optional[Callable[[], None]] = None,
-        history_clear_callback: Optional[Callable[[], None]] = None,
+        history_clear_callback: Optional[Callable[[Optional[Gtk.Window]], bool]] = None,
         hotkey_passthrough_update_callback: Optional[Callable[[bool], None]] = None,
         dictation_pad_open_callback: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -4473,6 +4473,14 @@ class SettingsDialog(AboutSectionMixin):
             return False
 
         enabled = bool(state)
+        # Turning history off wipes every snippet, so it asks first like Clear.
+        if not enabled and self.history_clear_callback and not self.history_clear_callback(self):
+            self._applying_settings = True
+            try:
+                widget.set_active(True)
+            finally:
+                self._applying_settings = False
+            return True
         logger.info(f"Transcription history toggled: {enabled}")
         self.config_manager.set("history", "enabled", enabled)
         self.config_manager.save_settings()
@@ -4512,7 +4520,7 @@ class SettingsDialog(AboutSectionMixin):
 
         logger.info("Clear history requested from settings")
         if self.history_clear_callback:
-            self.history_clear_callback()
+            self.history_clear_callback(self)
 
     def _on_autostart_toggled(self, widget, state):
         """Handle toggle of the autostart switch."""

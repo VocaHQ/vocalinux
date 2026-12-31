@@ -1544,13 +1544,48 @@ class TrayIndicator:
         logger.debug("Clear history clicked")
         self.clear_transcription_history()
 
-    def clear_transcription_history(self) -> None:
-        """Wipe every stored snippet, on disk as well as in memory.
+    def clear_transcription_history(self, parent: Optional[Gtk.Window] = None) -> bool:
+        """Ask, then wipe every stored snippet, on disk as well as in memory.
 
-        Shared by the tray menu item and the Settings clear button.
+        Shared by the tray menu item and the Settings clear button and Keep
+        History switch. Returns False when the user cancels.
         """
-        if self.transcription_history is not None:
-            self.transcription_history.clear()
+        history = self.transcription_history
+        if history is None:
+            return True
+        count = len(history)
+        if count:
+            detail = (
+                f"{count} saved snippet{'' if count == 1 else 's'} will be deleted, "
+                "including any copy on disk."
+            )
+        elif history.store_may_hold_records():
+            # Memory can be empty after a failed load while the file still
+            # holds transcripts, so ask without a count.
+            detail = "Transcription history saved on disk will be deleted."
+        else:
+            detail = ""
+        if detail:
+            dialog = Gtk.MessageDialog(
+                transient_for=parent,
+                flags=Gtk.DialogFlags.MODAL,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.NONE,
+                text="Clear transcription history?",
+            )
+            dialog.format_secondary_text(f"{detail} This cannot be undone.")
+            dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+            clear_button = dialog.add_button("_Clear History", Gtk.ResponseType.OK)
+            clear_button.get_style_context().add_class("destructive-action")
+            dialog.set_default_response(Gtk.ResponseType.CANCEL)
+            try:
+                confirmed = dialog.run() == Gtk.ResponseType.OK
+            finally:
+                dialog.destroy()
+            if not confirmed:
+                return False
+        history.clear()
+        return True
 
     def _on_dictation_pad_clicked(self, widget: Gtk.MenuItem) -> None:
         """Handle click on the Dictation Pad menu item."""
