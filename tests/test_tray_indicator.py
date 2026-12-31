@@ -1361,17 +1361,33 @@ class TestTrayIndicator(unittest.TestCase):
         clipboard.set_text.assert_called_once_with("some snippet", -1)
         clipboard.store.assert_called_once()
 
-    def test_on_clear_history_clicked_clears(self) -> None:
+    def _click_clear_history(self, response) -> MagicMock:
         from vocalinux.ui.transcription_history import TranscriptionHistory
 
         history = TranscriptionHistory()
         history.add("a")
         history.add("b")
+        history.clear = MagicMock(wraps=history.clear)
         self.tray_indicator.transcription_history = history
+        prompt = MagicMock()
+        prompt.run.return_value = response
+        with patch("vocalinux.ui.tray_indicator.Gtk.MessageDialog", return_value=prompt):
+            self.tray_indicator._on_clear_history_clicked(MagicMock())
+        prompt.destroy.assert_called_once()
+        self.assertIn("2 saved snippets", prompt.format_secondary_text.call_args[0][0])
+        return history
 
-        self.tray_indicator._on_clear_history_clicked(MagicMock())
+    def test_on_clear_history_clicked_clears_once_confirmed(self) -> None:
+        history = self._click_clear_history(mock_gtk.ResponseType.OK)
 
+        history.clear.assert_called_once_with()
         self.assertEqual(len(history), 0)
+
+    def test_on_clear_history_clicked_cancel_keeps_history(self) -> None:
+        history = self._click_clear_history(mock_gtk.ResponseType.CANCEL)
+
+        history.clear.assert_not_called()
+        self.assertEqual(history.get_all(), ["b", "a"])
 
     def test_system_suspend_stops_keyboard_listeners(self) -> None:
         """Suspend releases the internal listeners' grabs before sleep (#1021).

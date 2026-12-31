@@ -16,8 +16,11 @@ import sys
 import textwrap
 import time
 import unittest
-from typing import Optional
+from types import ModuleType, SimpleNamespace
+from typing import Any, Iterator, Optional
 from unittest.mock import MagicMock, Mock, call, patch
+
+import pytest
 
 # Mock GTK before importing anything that might use it
 sys.modules["gi"] = MagicMock()
@@ -1762,6 +1765,140 @@ class TestPasteLongTextPreference(unittest.TestCase):
         self.assertFalse(result)
         dialog.config_manager.set_paste_long_text.assert_called_once_with(True)
         dialog.config_manager.save_settings.assert_called_once_with()
+
+
+@pytest.fixture
+def history_settings_module() -> Iterator[ModuleType]:
+    from test_model_missing_offer import _load
+
+    # SettingsDialog's Gtk.Dialog base comes from settings_about; reload both.
+    about = _load("vocalinux.ui.settings_about")
+    next(about)
+    try:
+        yield from _load("vocalinux.ui.settings_dialog")
+    finally:
+        about.close()
+
+
+def _history_dialog(confirmed: bool) -> MagicMock:
+    dialog = MagicMock()
+    dialog._initializing = False
+    dialog._applying_settings = False
+    dialog.history_clear_callback.return_value = confirmed
+    return dialog
+
+
+def test_history_clear_button_asks_with_dialog_as_parent(history_settings_module) -> None:
+    dialog = _history_dialog(confirmed=True)
+    history_settings_module.SettingsDialog._on_history_clear_clicked(dialog, MagicMock())
+
+    dialog.history_clear_callback.assert_called_once_with(dialog)
+
+
+def test_keep_history_off_cancelled_restores_switch(history_settings_module) -> None:
+    dialog = _history_dialog(confirmed=False)
+    switch = MagicMock()
+    toggled = history_settings_module.SettingsDialog._on_history_enabled_toggled
+
+    assert toggled(dialog, switch, False) is True
+    switch.set_active.assert_called_once_with(True)
+    assert dialog._applying_settings is False
+    dialog.config_manager.set.assert_not_called()
+    dialog.history_update_callback.assert_not_called()
+
+
+def test_keep_history_off_confirmed_saves(history_settings_module) -> None:
+    dialog = _history_dialog(confirmed=True)
+    switch = MagicMock()
+    toggled = history_settings_module.SettingsDialog._on_history_enabled_toggled
+
+    assert toggled(dialog, switch, False) is False
+    switch.set_active.assert_not_called()
+    dialog.config_manager.set.assert_called_once_with("history", "enabled", False)
+    dialog.history_update_callback.assert_called_once_with()
+
+
+def test_keep_history_on_does_not_ask(history_settings_module) -> None:
+    dialog = _history_dialog(confirmed=False)
+    history_settings_module.SettingsDialog._on_history_enabled_toggled(dialog, MagicMock(), True)
+
+    dialog.history_clear_callback.assert_not_called()
+    dialog.config_manager.set.assert_called_once_with("history", "enabled", True)
+
+
+def _clear_through_tray(
+    history: Any, response: Optional[int] = None
+) -> tuple[MagicMock, MagicMock, Any]:
+    """Route the dialog's clear callback through the tray's real confirmation."""
+    from vocalinux.ui import tray_indicator
+
+    prompt = MagicMock()
+    prompt.run.return_value = response
+    tray = SimpleNamespace(transcription_history=history)
+    dialog = _history_dialog(confirmed=False)
+    dialog.history_clear_callback = lambda parent: (
+        tray_indicator.TrayIndicator.clear_transcription_history(tray, parent)
+    )
+    patcher = patch.object(tray_indicator.Gtk, "MessageDialog", return_value=prompt)
+    return dialog, prompt, patcher
+
+
+def _run_history_action(module, dialog, action, switch) -> None:
+    if action == "clear":
+        module.SettingsDialog._on_history_clear_clicked(dialog, MagicMock())
+    else:
+        module.SettingsDialog._on_history_enabled_toggled(dialog, switch, False)
+
+
+@pytest.mark.parametrize("action", ["clear", "keep_history_off"])
+def test_cancel_keeps_history_that_failed_to_load(
+    history_settings_module, tmp_path, action
+) -> None:
+    from vocalinux.ui.transcription_history import TranscriptionHistory
+
+    store = tmp_path / "history.jsonl"
+    store.write_text('{"id": 1, "text": "secret"}\n', encoding="utf-8")
+    with patch("vocalinux.ui.transcription_history.open", side_effect=PermissionError, create=True):
+        history = TranscriptionHistory(persist=True, store_path=str(store))
+    assert len(history) == 0
+    epoch, cleared_at = history.epoch, history.cleared_at
+    dialog, prompt, patcher = _clear_through_tray(history, response="cancel")
+    switch = MagicMock()
+
+    with patcher:
+        _run_history_action(history_settings_module, dialog, action, switch)
+
+    detail = prompt.format_secondary_text.call_args[0][0]
+    assert "on disk" in detail and not any(char.isdigit() for char in detail)
+    assert store.read_text(encoding="utf-8") == '{"id": 1, "text": "secret"}\n'
+    assert (history.epoch, history.cleared_at) == (epoch, cleared_at)
+    dialog.config_manager.set.assert_not_called()
+    dialog.history_update_callback.assert_not_called()
+    if action == "keep_history_off":
+        switch.set_active.assert_called_once_with(True)
+
+
+@pytest.mark.parametrize("store_content", [None, ""])
+@pytest.mark.parametrize("action", ["clear", "keep_history_off"])
+def test_empty_history_clears_without_asking(
+    history_settings_module, tmp_path, action, store_content
+) -> None:
+    from vocalinux.ui.transcription_history import TranscriptionHistory
+
+    store = tmp_path / "history.jsonl"
+    if store_content is not None:
+        store.write_text(store_content, encoding="utf-8")
+    history = TranscriptionHistory(persist=True, store_path=str(store))
+    epoch = history.epoch
+    dialog, prompt, patcher = _clear_through_tray(history)
+
+    with patcher as message_dialog:
+        _run_history_action(history_settings_module, dialog, action, MagicMock())
+
+    message_dialog.assert_not_called()
+    assert history.epoch == epoch + 1
+    if action == "keep_history_off":
+        dialog.config_manager.set.assert_called_once_with("history", "enabled", False)
 
 
 class TestSettingsControlColumn(unittest.TestCase):

@@ -8,6 +8,7 @@ import sys
 import unittest
 from tempfile import TemporaryDirectory
 from typing import List
+from unittest.mock import patch
 
 # test_recognition_manager / test_speech_recognition replace sys.modules
 # ["tempfile"] with a MagicMock at import time and never put it back. Bind
@@ -322,6 +323,18 @@ class TestTranscriptionHistoryPersistence(unittest.TestCase):
         """Parse the store file into a list of records (oldest first)."""
         with open(self.store_path, "r", encoding="utf-8") as handle:
             return [json.loads(line) for line in handle.read().splitlines() if line.strip()]
+
+    def test_store_may_hold_records(self) -> None:
+        history = TranscriptionHistory(persist=True, store_path=self.store_path)
+        self.assertFalse(history.store_may_hold_records())  # no file
+        open(self.store_path, "w").close()
+        self.assertFalse(history.store_may_hold_records())  # empty file
+        with open(self.store_path, "w", encoding="utf-8") as handle:
+            handle.write("unreadable or not, it may hold transcripts\n")
+        self.assertTrue(history.store_may_hold_records())
+        with patch("os.path.getsize", side_effect=PermissionError):
+            self.assertTrue(history.store_may_hold_records())
+        self.assertFalse(TranscriptionHistory().store_may_hold_records())
 
     def test_persist_round_trip(self) -> None:
         history = TranscriptionHistory(persist=True, store_path=self.store_path)

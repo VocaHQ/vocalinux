@@ -334,6 +334,21 @@ class TranscriptionHistory:
         if had_entries:
             self._notify()
 
+    def store_may_hold_records(self) -> bool:
+        """Whether the on-disk store may hold snippets, loaded or not.
+
+        Records that failed to load are not in memory but are still on disk,
+        so only a missing or empty store counts as holding nothing.
+        """
+        if not self._store_path:
+            return False
+        try:
+            return os.path.getsize(self._store_path) > 0
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._entries)
