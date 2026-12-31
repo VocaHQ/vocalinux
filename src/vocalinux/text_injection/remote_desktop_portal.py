@@ -64,6 +64,14 @@ class RemoteDesktopPortalError(RuntimeError):
         self.delivered = delivered
 
 
+class RemoteDesktopPortalSettleInterrupted(RemoteDesktopPortalError):
+    """Every key event and release was sent; only the final pause was cut short.
+
+    Not a portal failure: no key is held, nothing may be replayed, and the
+    backend still works. Delivery to the focused window is not confirmed.
+    """
+
+
 _DESKTOP_BUS_NAME = "org.freedesktop.portal.Desktop"
 _DESKTOP_OBJECT_PATH = "/org/freedesktop/portal/desktop"
 _REMOTE_DESKTOP_IFACE = "org.freedesktop.portal.RemoteDesktop"
@@ -95,6 +103,19 @@ _SUBMIT_TIMEOUT_S = _START_TIMEOUT_S + _REQUEST_TIMEOUT_S
 # A job's internal deadline lands a beat before the caller's wait expires,
 # leaving room for the worker to report what it already delivered.
 _JOB_DEADLINE_HEADROOM_S = 1.0
+# Per-key budget for releasing keys after a failed or cancelled keycode step.
+_KEY_RELEASE_TIMEOUT_MS = 500
+# Pause after each press and release of a modifier in a keycode plan, so a KWin
+# input method can echo the new modifier mask before the next key event.
+# shortcut: a fixed wait, not a barrier -- under heavier load the echo can come
+# later; replace it with real ordering from KWin/the input method once one exists.
+_MODIFIER_SETTLE_S = 0.020
+# Pause once after the last event of an injection that typed keycodes, before
+# reporting success: KWin and its input method can still be delivering the tail
+# (61 ms seen under load), and a real key typed meanwhile lands inside the text.
+# shortcut: a fixed wait, not a barrier -- nothing confirms delivery to the
+# target; replace it with compositor/input-method ordering once one exists.
+_FINAL_SETTLE_S = 0.100
 
 # XKB keysym values (X11/keysymdef.h minus the XK_ prefix). Only names used by
 # ActionHandler._SHORTCUT_ACTIONS or the injector's own key paths are listed.
@@ -256,12 +277,24 @@ class RemoteDesktopPortal:
                 self._shutdown_locked()
             return self._available
 
-    def inject_text(self, text: str) -> bool:
-        """Type ``text`` as keysyms. Raises RemoteDesktopPortalError on failure."""
+    def inject_text(
+        self,
+        text: str,
+        keycodes: Optional[Sequence[Optional[Tuple[int, Tuple[int, ...]]]]] = None,
+    ) -> bool:
+        """Type ``text`` as keysyms. Raises RemoteDesktopPortalError on failure.
+
+        ``keycodes`` optionally holds one entry per character: an
+        ``(evdev keycode, modifier keycodes)`` step typed with
+        ``NotifyKeyboardKeycode`` and real modifier presses, or None to keep
+        that character's keysym (see ``portal_keymap``).
+        """
+        if keycodes is not None and len(keycodes) != len(text):
+            raise RemoteDesktopPortalError("Keycode plan does not match the text", delivered=0)
         if not any(char_to_keysym(c) is not None for c in text):
             return True
         with self._lock:
-            self._submit(lambda: self._inject_text(text), timeout=_SUBMIT_TIMEOUT_S)
+            self._submit(lambda: self._inject_text(text, keycodes), timeout=_SUBMIT_TIMEOUT_S)
         return True
 
     def tap_keysym(self, keysym: int, count: int = 1) -> None:
@@ -411,6 +444,8 @@ class RemoteDesktopPortal:
             # A job that never reported back may still have delivered part of
             # the request before noticing the cancel -- None marks that count
             # as unknowable so the caller does not replay delivered input.
+            if isinstance(error, RemoteDesktopPortalSettleInterrupted):
+                raise error
             delivered = getattr(error, "delivered", 0) if error is not None else None
             raise RemoteDesktopPortalError("Timed out waiting for the portal", delivered=delivered)
         if "error" in box:
@@ -708,20 +743,124 @@ class RemoteDesktopPortal:
             None,
         )
 
-    def _inject_text(self, text: str) -> None:
+    def _notify_keycode(self, keycode: int, state: int) -> None:
+        self._call_sync(
+            _REMOTE_DESKTOP_IFACE,
+            "NotifyKeyboardKeycode",
+            GLib.Variant("(oa{sv}iu)", (self._session_path, {}, keycode, state)),
+            None,
+        )
+
+    def _settle_modifier(self, cleanup: bool = False) -> None:
+        """Wait ``_MODIFIER_SETTLE_S`` after a modifier edge.
+
+        Normal delivery draws the pause from the job's deadline; cleanup
+        always finishes its short pause, since it only follows a release.
+        """
+        time.sleep(_MODIFIER_SETTLE_S if cleanup else self._job_time_left(_MODIFIER_SETTLE_S))
+
+    def _settle_tail(self) -> None:
+        """Wait ``_FINAL_SETTLE_S`` after the last keycode event, before success.
+
+        The full pause must fit in the job's deadline: a wait cut short is not
+        a settled tail, so it raises instead. Every character is already sent
+        and no key is held, so the caller's error keeps that delivered count
+        and its type tells the caller the portal itself did not fail.
+        """
+        if self._job_time_left(_FINAL_SETTLE_S) < _FINAL_SETTLE_S:
+            raise RemoteDesktopPortalSettleInterrupted(
+                "Portal job deadline left no time for the final pause"
+            )
+        time.sleep(_FINAL_SETTLE_S)
+        try:
+            self._check_job_aborted()
+        except RemoteDesktopPortalError as e:
+            raise RemoteDesktopPortalSettleInterrupted(f"{e} during the final pause") from e
+
+    def _release_keycodes(self, held: List[int], modifiers: Sequence[int]) -> bool:
+        """Bounded release of keys this job pressed, even after cancellation.
+
+        Skips the abort check and the cancelled ``Gio.Cancellable`` that the
+        normal path honours: a key left held corrupts the user's next real
+        keystrokes. Every key is tried even when an earlier release failed;
+        returns False when any release could not be sent.
+        """
+        released_all = True
+        for keycode in reversed(held):
+            try:
+                self._conn.call_sync(
+                    _DESKTOP_BUS_NAME,
+                    _DESKTOP_OBJECT_PATH,
+                    _REMOTE_DESKTOP_IFACE,
+                    "NotifyKeyboardKeycode",
+                    GLib.Variant("(oa{sv}iu)", (self._session_path, {}, keycode, _KEY_RELEASED)),
+                    None,
+                    Gio.DBusCallFlags.NONE,
+                    _KEY_RELEASE_TIMEOUT_MS,
+                    None,
+                )
+            except Exception as e:
+                logger.warning(f"Could not release key {keycode} on the portal session: {e}")
+                released_all = False
+                continue
+            if keycode in modifiers:
+                self._settle_modifier(cleanup=True)
+        return released_all
+
+    def _inject_text(
+        self,
+        text: str,
+        keycodes: Optional[Sequence[Optional[Tuple[int, Tuple[int, ...]]]]] = None,
+    ) -> None:
         self._ensure_session()
         delivered = 0
+        typed_keycodes = False
         try:
             for index, char in enumerate(text):
                 keysym = char_to_keysym(char)
                 if keysym is None:
                     continue
                 self._check_job_aborted()
+                step = keycodes[index] if keycodes is not None else None
+                if step is not None:
+                    keycode, modifiers = step
+                    held: List[int] = []
+                    try:
+                        for code in (*modifiers, keycode):
+                            self._check_job_aborted()
+                            # A press whose reply is lost may still have landed:
+                            # hold it before the call so cleanup releases it.
+                            held.append(code)
+                            self._notify_keycode(code, _KEY_PRESSED)
+                            if code != keycode:
+                                self._settle_modifier()
+                        delivered = index + 1
+                        while held:
+                            self._notify_keycode(held[-1], _KEY_RELEASED)
+                            if held.pop() != keycode:
+                                self._settle_modifier()
+                    except Exception as e:
+                        # Release only what this step pressed; never a global reset.
+                        if not self._release_keycodes(held, modifiers):
+                            raise RemoteDesktopPortalError(
+                                f"{e}; a modifier may still be held", delivered=None
+                            ) from e
+                        if keycode in held and delivered <= index:
+                            raise RemoteDesktopPortalError(
+                                f"{e}; the character may have been typed", delivered=None
+                            ) from e
+                        raise
+                    typed_keycodes = True
+                    continue
                 self._notify_key_state(keysym, _KEY_PRESSED)
                 delivered = index + 1
                 self._notify_key_state(keysym, _KEY_RELEASED)
+            if typed_keycodes:
+                self._settle_tail()
         except RemoteDesktopPortalError as e:
-            e.delivered = max(e.delivered or 0, delivered)
+            # None (a modifier may be held) stays None: nothing is safe to replay.
+            if e.delivered is not None:
+                e.delivered = max(e.delivered, delivered)
             raise
         except Exception as e:
             raise RemoteDesktopPortalError(str(e), delivered=delivered) from e
