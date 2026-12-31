@@ -408,6 +408,24 @@ def test_engine_without_a_handler_keeps_its_own_notification():
     assert SpeechRecognitionManager._notify_model_missing(manager) is False
 
 
+@pytest.mark.parametrize("url", ["", "192.168.1.100:8080"])
+def test_remote_api_without_a_usable_url_does_not_ask_for_a_model(monkeypatch, url):
+    """Remote API has no model; a bad server URL must say so, not 'download a model'."""
+    from vocalinux.speech_recognition import recognition_manager as rm
+
+    monkeypatch.setattr(rm, "load_silero_vad", lambda: None)
+    monkeypatch.setattr(rm, "play_error_sound", Mock())
+    notify = rm._show_notification  # conftest already swaps it for a mock
+    manager = rm.SpeechRecognitionManager(engine="remote_api", remote_api_url=url)
+    manager._model_missing_handler = Mock(return_value=False)
+
+    assert manager.start_recognition() is False
+    title, body, _icon = notify.call_args.args
+    assert title == "Remote Server Not Set Up"
+    assert "http://" in body
+    manager._model_missing_handler.assert_not_called()
+
+
 def _reconfigure_manager():
     from vocalinux.speech_recognition.recognition_manager import SpeechRecognitionManager
 
