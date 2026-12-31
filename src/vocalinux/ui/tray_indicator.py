@@ -9,7 +9,6 @@ import logging
 import os
 import signal
 import threading
-import time
 from functools import partial
 from typing import Any, Callable, Optional, Sequence, cast
 
@@ -116,9 +115,6 @@ APP_ID = FLATPAK_ID or "vocalinux"
 # Initialize resource manager
 _resource_manager = ResourceManager()
 ICON_DIR = _resource_manager.icons_dir
-
-# How often a running model download refreshes its notification.
-_DOWNLOAD_NOTIFY_INTERVAL_SECONDS = 5.0
 
 
 def _idle_once(func, *args):
@@ -1088,10 +1084,13 @@ class TrayIndicator:
         self._model_download_active = True
         # libnotify and GObject are not thread-safe, so the notification is
         # created here and only its handle travels to the worker, which routes
-        # every later update back through _idle_once.
+        # the closing calls back through _idle_once. It is never refreshed with
+        # progress: KDE pops a fresh notification for each refresh of an
+        # expired one.
         progress = notifications.notify(
             "Downloading speech model",
-            f"{recommendation.display_name} ({recommendation.size_label}) — starting...",
+            f"{recommendation.display_name} ({recommendation.size_label}). "
+            "You will be notified when it is ready.",
             "folder-download",
         )
         threading.Thread(
@@ -1103,75 +1102,51 @@ class TrayIndicator:
 
     def _run_recommended_model_download(self, engine: str, recommendation, progress) -> None:
         """Download the offered model, then report how it went."""
-        last_notified = 0.0
-
-        def on_progress(fraction: float, speed_mbps: float, status: str) -> None:
-            nonlocal last_notified
-            now = time.monotonic()
-            if now - last_notified < _DOWNLOAD_NOTIFY_INTERVAL_SECONDS:
-                return
-            last_notified = now
-            _idle_once(
-                notifications.update,
-                progress,
-                "Downloading speech model",
-                f"{recommendation.display_name}: {status}",
-                "folder-download",
-            )
-
         try:
-            self.speech_engine.set_download_progress_callback(on_progress)
-            try:
-                # The download+load is long; holding _apply_settings_lock across
-                # it would freeze every GTK apply (e.g. Test Dictation). The
-                # engine serializes reconfigures internally, so the lock is
-                # only needed around the verify+save: an apply landing after
-                # the load must keep its own selection and its receipt.
-                self.speech_engine.reconfigure(
-                    engine=engine,
-                    model_size=recommendation.model_id,
-                    force_download=True,
-                    # A first-run recommendation often matches the current
-                    # selection; force re-init so it still fetches the model.
-                    force_reinit=True,
-                )
-                with _apply_settings_lock:
-                    if (
-                        getattr(self.speech_engine, "engine", None) != engine
-                        or getattr(self.speech_engine, "model_size", None)
-                        != recommendation.model_id
-                    ):
-                        raise RuntimeError(
-                            "another speech model was selected before this download completed"
-                        )
-                    paused = getattr(self.speech_engine, "is_auto_paused", False) is True
-                    if not self.speech_engine.model_ready and not paused:
-                        raise RuntimeError("the engine did not load the model after downloading it")
+            # The download+load is long; holding _apply_settings_lock across
+            # it would freeze every GTK apply (e.g. Test Dictation). The
+            # engine serializes reconfigures internally, so the lock is
+            # only needed around the verify+save: an apply landing after
+            # the load must keep its own selection and its receipt.
+            self.speech_engine.reconfigure(
+                engine=engine,
+                model_size=recommendation.model_id,
+                force_download=True,
+                # A first-run recommendation often matches the current
+                # selection; force re-init so it still fetches the model.
+                force_reinit=True,
+            )
+            with _apply_settings_lock:
+                if (
+                    getattr(self.speech_engine, "engine", None) != engine
+                    or getattr(self.speech_engine, "model_size", None) != recommendation.model_id
+                ):
+                    raise RuntimeError(
+                        "another speech model was selected before this download completed"
+                    )
+                paused = getattr(self.speech_engine, "is_auto_paused", False) is True
+                if not self.speech_engine.model_ready and not paused:
+                    raise RuntimeError("the engine did not load the model after downloading it")
 
-                    # Auto-pause can unload the verified model before this worker
-                    # returns. Keep the accepted selection for its deferred resume.
-                    with _live_settings_lock:
-                        self.config_manager.set_model_size_for_engine(
-                            engine, recommendation.model_id
-                        )
-                        self.config_manager.save_config()
-                if paused:
-                    title = "Speech model downloaded"
-                    body = (
-                        f"{recommendation.display_name} is installed. "
-                        "Dictation will be available when Vocalinux resumes."
-                    )
-                else:
-                    shortcut = self.config_manager.get_str(
-                        "shortcuts", "toggle_recognition", DEFAULT_SHORTCUT
-                    )
-                    title = "Speech model ready"
-                    body = (
-                        f"{recommendation.display_name} is installed. "
-                        f"Press {shortcut} to dictate."
-                    )
-            finally:
-                self.speech_engine.set_download_progress_callback(None)
+                # Auto-pause can unload the verified model before this worker
+                # returns. Keep the accepted selection for its deferred resume.
+                with _live_settings_lock:
+                    self.config_manager.set_model_size_for_engine(engine, recommendation.model_id)
+                    self.config_manager.save_config()
+            if paused:
+                title = "Speech model downloaded"
+                body = (
+                    f"{recommendation.display_name} is installed. "
+                    "Dictation will be available when Vocalinux resumes."
+                )
+            else:
+                shortcut = self.config_manager.get_str(
+                    "shortcuts", "toggle_recognition", DEFAULT_SHORTCUT
+                )
+                title = "Speech model ready"
+                body = (
+                    f"{recommendation.display_name} is installed. " f"Press {shortcut} to dictate."
+                )
             _idle_once(notifications.close, progress)
             _idle_once(
                 notifications.notify,
