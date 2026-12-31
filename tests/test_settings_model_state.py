@@ -908,6 +908,13 @@ def test_changing_the_engine_applies_it(dialog_class):
     dialog._auto_apply_settings.assert_called_once()
 
 
+def _remote_url_subtitle(dialog: Mock) -> str:
+    """The text the Server URL row shows under its title."""
+    call = dialog.remote_url_row.set_subtitle.call_args
+    assert call is not None, "the Server URL row must carry the missing-URL hint"
+    return call.args[0]
+
+
 def test_changing_to_remote_api_waits_for_a_server_url(dialog_class):
     """Applying an unconfigured remote engine would only raise, so defer it."""
     dialog = _dialog_stub()
@@ -919,7 +926,23 @@ def test_changing_to_remote_api_waits_for_a_server_url(dialog_class):
 
     dialog._auto_apply_settings.assert_not_called()
     # The deferral must be visible, or closing the dialog reverts it silently.
-    assert "server URL" in dialog.remote_status_label.set_markup.call_args.args[0]
+    # It belongs with the field, not below the group, where it scrolls away.
+    assert "server URL" in _remote_url_subtitle(dialog)
+    dialog.remote_status_label.set_markup.assert_not_called()
+
+    # Editing another field cannot supply the missing URL: the hint stays and
+    # the engine is still not applied.
+    dialog_class._on_remote_api_settings_changed(dialog, None)
+
+    dialog._auto_apply_settings.assert_not_called()
+    assert "server URL" in _remote_url_subtitle(dialog)
+
+    # The URL arrives: the hint goes and the settings apply, once.
+    dialog.remote_api_url_entry.get_text.return_value = "http://localhost:8080"
+    dialog_class._on_remote_api_settings_changed(dialog, None)
+
+    dialog._auto_apply_settings.assert_called_once()
+    assert "server URL" not in _remote_url_subtitle(dialog)
 
 
 def test_a_resync_repaints_without_applying_or_rewriting_the_language(dialog_class):
