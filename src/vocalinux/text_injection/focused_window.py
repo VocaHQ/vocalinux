@@ -98,6 +98,7 @@ _NESTED_TERMINAL_HOSTS: frozenset[str] = frozenset(
         "sublime",
         "sublimetext",
         "vscodium",
+        "xedit",
         "zed",
         "zededitor",
     }
@@ -112,12 +113,20 @@ class FocusedWindow:
     wm_class: str = ""
     title: str = ""
     process_name: str = ""
+    wm_instance: str = ""
+    # Only for shortcut detection. Distinct launch names may share a binary.
+    executable_name: str = ""
 
-    def identity_blob(self) -> str:
+    def identity_blob(self, *, include_instance: bool = True) -> str:
         """Return a lowercase blob of app identity fields, excluding the title."""
         parts = [
             part
-            for part in (self.app_id, self.wm_class, self.process_name)
+            for part in (
+                self.app_id,
+                self.wm_instance if include_instance else "",
+                self.wm_class,
+                self.process_name,
+            )
             if isinstance(part, str) and part
         ]
         return " ".join(parts).lower()
@@ -153,12 +162,21 @@ def looks_like_terminal(window: FocusedWindow) -> bool:
     because window title matching is too noisy (``terminal.py``, "Terminal"
     sidebars, and similar).
     """
+    # An X11 client can override its class (e.g. xterm -class Xedit).
+    process = window.executable_name or window.process_name
+    if window.wm_instance and _normalize_token(process) in TERMINAL_APP_TOKENS:
+        return True
     tokens = _identity_tokens(window)
     if tokens & _NESTED_TERMINAL_HOSTS:
         return False
     if tokens & TERMINAL_APP_TOKENS:
         return True
-    identity = window.identity_blob()
+    # A user can set the instance independently (e.g. xedit -name xterm).
+    # Only use an exact terminal instance as a fallback in a sandbox without
+    # a process name, and never use it for substring matching.
+    if not window.process_name and _normalize_token(window.wm_instance) in TERMINAL_APP_TOKENS:
+        return True
+    identity = window.identity_blob(include_instance=False)
     return any(hint in identity for hint in _TERMINAL_IDENTITY_HINTS)
 
 
@@ -223,16 +241,27 @@ def read_wm_class(
     for class-only clients (no title, no pid). A property-less placeholder
     may then abort the child; ``_run_text`` swallows that failure.
     """
+    instance, wm_class = _read_wm_class_fields(window_id, env, xdotool_fallback=xdotool_fallback)
+    return wm_class or instance
+
+
+def _read_wm_class_fields(
+    window_id: str, env: Optional[dict[str, str]], *, xdotool_fallback: bool
+) -> tuple[str, str]:
+    """Keep the X11 instance and class separate for focus and shortcut checks."""
     if not window_id:
-        return ""
+        return "", ""
     if env is None:
         env = _x11_probe_env()
     if shutil.which("xprop"):
         xprop = _run_text(["xprop", "-id", window_id, "WM_CLASS"], env)
-        return " ".join(re.findall(r'"([^"]+)"', xprop))
+        fields: list[str] = re.findall(r'"([^"]*)"', xprop)
+        if len(fields) == 2:
+            return fields[0], fields[1]
+        return "", fields[-1] if fields else ""
     if xdotool_fallback and shutil.which("xdotool"):
-        return _run_text(["xdotool", "getwindowclassname", window_id], env)
-    return ""
+        return "", _run_text(["xdotool", "getwindowclassname", window_id], env)
+    return "", ""
 
 
 def _focused_window_x11() -> Optional[FocusedWindow]:
@@ -245,11 +274,26 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
         return None
     title = _run_text(["xdotool", "getwindowname", window_id], env)
     pid = _run_text(["xdotool", "getwindowpid", window_id], env)
-    wm_class = read_wm_class(window_id, env, xdotool_fallback=True)
+    instance, wm_class = _read_wm_class_fields(window_id, env, xdotool_fallback=True)
+    process_name = _process_name_for_pid(pid)
+    executable_name = ""
+    # /proc/<pid>/comm may be the symlink used to launch the terminal. Verify
+    # against the executable before trusting a user-selected instance name.
+    if (
+        process_name
+        and _normalize_token(instance) in TERMINAL_APP_TOKENS
+        and _normalize_token(process_name) not in TERMINAL_APP_TOKENS
+    ):
+        try:
+            executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+        except OSError:
+            pass
     return FocusedWindow(
-        wm_class=wm_class,
+        executable_name=executable_name,
+        wm_instance=instance,
+        wm_class=wm_class or instance,
         title=title,
-        process_name=_process_name_for_pid(pid),
+        process_name=process_name,
     )
 
 

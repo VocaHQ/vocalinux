@@ -7,12 +7,14 @@ from unittest.mock import MagicMock, mock_open, patch
 
 from vocalinux.text_injection.focused_window import (
     FocusedWindow,
+    _focused_window_x11,
     _process_toolkits,
     environ_uses_ibus_im,
     focused_xwayland_client_without_ibus,
     get_focused_window,
     is_focused_window_terminal,
     looks_like_terminal,
+    read_wm_class,
 )
 
 
@@ -181,8 +183,78 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertNotIn("getwindowclassname", [arg for cmd in commands for arg in cmd])
         self.assertIsNotNone(window)
         assert window is not None
-        self.assertEqual(window.wm_class, "konsole konsole")
+        self.assertEqual(window.wm_class, "konsole")
         self.assertTrue(looks_like_terminal(window))
+
+    def _xprop_window(
+        self, instance: str, wm_class: str, process: str = "", executable: str = ""
+    ) -> FocusedWindow:
+        module = "vocalinux.text_injection.focused_window"
+        output = f'WM_CLASS(STRING) = "{instance}", "{wm_class}"'
+        with (
+            patch(f"{module}.shutil.which", return_value="xprop"),
+            patch(f"{module}._run_text", side_effect=["12345", "title", "77", output]),
+            patch(f"{module}._process_name_for_pid", return_value=process),
+            patch(
+                "os.readlink", return_value=executable, side_effect=None if executable else OSError
+            ),
+        ):
+            window = _focused_window_x11()
+        assert window is not None
+        return window
+
+    def test_xprop_instance_distinguishes_windows_for_late_text(self) -> None:
+        work = self._xprop_window("work", "XTerm")
+        home = self._xprop_window("home", "XTerm")
+        self.assertNotEqual(work.identity_blob(), home.identity_blob())
+
+    def test_xprop_terminal_instance_does_not_override_editor_process(self) -> None:
+        self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "Xedit", "xedit")))
+        self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "WorkProfile", "xedit")))
+        self.assertFalse(looks_like_terminal(self._xprop_window("xterm", "WorkProfile", "gedit")))
+        editor = self._xprop_window("xterm", "WorkProfile", "editor", "/usr/bin/xedit")
+        self.assertFalse(looks_like_terminal(editor))
+
+    def test_xprop_known_terminal_process_wins_over_custom_class(self) -> None:
+        self.assertTrue(looks_like_terminal(self._xprop_window("xterm", "Xedit", "xterm")))
+
+    def test_xprop_terminal_started_through_symlink(self) -> None:
+        work = self._xprop_window("xterm", "WorkProfile", "workterm", "/usr/bin/xterm")
+        home = self._xprop_window("xterm", "WorkProfile", "hometerm", "/usr/bin/xterm")
+        self.assertTrue(looks_like_terminal(work))
+        self.assertTrue(looks_like_terminal(home))
+        self.assertNotEqual(work.identity_blob(), home.identity_blob())
+
+    def test_xprop_terminal_detection_without_process_name(self) -> None:
+        """Recognize a terminal with a custom instance or class, but never an IDE."""
+        for instance, window_class, expected in (
+            ("xterm", "WorkProfile", True),
+            ("XTerm", "WorkProfile", True),
+            ("xfce4-terminal", "WorkProfile", True),
+            ("gnome-terminal-server", "WorkProfile", True),
+            ("mate-terminal", "WorkProfile", True),
+            ("rxvt-unicode", "WorkProfile", True),
+            ("xterm", "Xedit", False),
+            ("my-terminal", "WorkProfile", False),
+            ("code", "XTerm", True),
+            ("", "XTerm", True),
+            ("xterm", "Code", False),
+            ("xterm", "", True),
+            ("org.kde.konsole", "", True),
+        ):
+            with self.subTest(instance=instance, window_class=window_class):
+                window = self._xprop_window(instance, window_class)
+                self.assertEqual(looks_like_terminal(window), expected)
+
+    def test_xprop_empty_fields_mean_no_class(self) -> None:
+        with (
+            patch("vocalinux.text_injection.focused_window.shutil.which", return_value="xprop"),
+            patch(
+                "vocalinux.text_injection.focused_window._run_text",
+                return_value='WM_CLASS(STRING) = "", ""',
+            ),
+        ):
+            self.assertEqual(read_wm_class("12345"), "")
 
     def test_x11_placeholder_classname_abort_is_contained(self):
         """Without xprop, the placeholder still probes classname; abort is swallowed."""
