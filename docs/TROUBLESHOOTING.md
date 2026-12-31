@@ -48,9 +48,9 @@ dictation. **Test Dictation** is a separate speech-recognition test. See
 
 An **Audio Capture Failed** notification means Vocalinux could not record from the
 input it names, for example a saved **System audio** source whose output was removed.
-Vocalinux does not switch to another input on its own. Restore the source, or choose
-another **Input Device** in **Settings → Audio**, then retry dictation. Run
-`vocalinux --debug` to see the underlying error.
+If a saved PipeWire source disappears, Vocalinux won't switch to the microphone.
+Restore the source, or choose another **Input Device** in **Settings → Audio**, then
+retry dictation. Run `vocalinux --debug` to see the underlying error.
 
 ## GTK / AppIndicator / `No module named gi`
 

@@ -6,6 +6,7 @@ currently supporting VOSK, Whisper, and whisper.cpp.
 """
 
 import ctypes
+import html
 import importlib.util
 import inspect
 import json
@@ -4236,6 +4237,7 @@ class SpeechRecognitionManager:
             # consumes mono 16 kHz chunks and applies dictation segmentation
             # policy.
             source = self._new_capture_source()
+            session.device_name = self._capture_device_name(source)
             audio = None
             if getattr(source, "requires_pyaudio", True):
                 import pyaudio
@@ -4488,6 +4490,8 @@ class SpeechRecognitionManager:
                             source = self._capture_source
                             assert source is not None
                             audio = source.audio
+                            if session.stall_error is None:
+                                session.device_name = self._capture_device_name(source)
                             continue  # Continue recording with the reopened source
                         elif not self._capture_session_current(session_cancel):
                             logger.info(
@@ -4577,22 +4581,26 @@ class SpeechRecognitionManager:
         play_error_sound()
         if isinstance(error, CaptureStalledError):
             session.stall_error = session.stall_error or error
+        # Notification bodies may be parsed as markup; device labels are user text.
+        name = html.escape(session.device_name, quote=False)
         if session.stall_error is not None:
             logger.error("Microphone '%s' stalled: %s", session.device_name, session.stall_error)
             _show_notification(
                 "Microphone Stalled",
-                f"{session.device_name} stopped delivering audio. "
+                f"{name} stopped delivering audio. "
                 "Open Settings to test or select another microphone, then try dictation again.",
                 "dialog-warning",
             )
         else:
             logger.error("Audio capture failed for '%s': %s", session.device_name, error)
-            _show_notification(
-                "Audio Capture Failed",
-                f"Couldn’t record from “{session.device_name}”. Check the source or "
-                "choose another input in Settings → Audio → Input Device.",
-                "dialog-warning",
-            )
+            # Only device errors blame the input, not e.g. a buffer overflow during reload.
+            if isinstance(error, OSError):
+                _show_notification(
+                    "Audio Capture Failed",
+                    f"Couldn’t record from “{name}”. Check the source or "
+                    "choose another input in Settings → Audio → Input Device.",
+                    "dialog-warning",
+                )
         self.stop_recognition()
         if self._buffered_reload_session and (
             self.recognition_thread is None or not self.recognition_thread.is_alive()
