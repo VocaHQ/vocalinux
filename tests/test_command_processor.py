@@ -176,6 +176,16 @@ class TestCommandProcessor(unittest.TestCase):
                 ["copy"],
             ),
             ("Uppercase new line capitalize! Copy.", "\nCAPITALIZE", ["copy"]),
+            (
+                "Uppercase new line capitalize! Select all and copy.",
+                "\nCAPITALIZE",
+                ["select_all", "copy"],
+            ),
+            (
+                "The button says uppercase new line capitalize! Select all then copy.",
+                "The button says\nCAPITALIZE!",
+                ["select_all", "copy"],
+            ),
             ("Uppercase new line no spaces! Select all.", "\nNO spaces!", ["select_all"]),
             ("Uppercase period. Copy.", ".", ["copy"]),
             (

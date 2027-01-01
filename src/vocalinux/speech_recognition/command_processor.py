@@ -364,6 +364,13 @@ class CommandProcessor:
                     self.format_cmd_regex.pattern + r"([,.!?;:…]+)$", processed_text, re.I
                 )
 
+            # Check only the remaining phrase. Connectors between trailing
+            # actions have already been consumed and are not dictation.
+            if terminal_mark:
+                residual = self.format_cmd_regex.sub(
+                    "", self.text_cmd_regex.sub("", processed_text)
+                )
+
             # Remember spoken punctuation before replacing it with symbols that
             # otherwise look like punctuation inserted by the recognizer.
             spoken_text = trailing_actions and self.text_cmd_regex.search(processed_text)
