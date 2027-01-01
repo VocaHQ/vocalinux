@@ -88,6 +88,9 @@ punctuation and line-break phrases in that language are also recognized
 | "capitalize" / "uppercase" | Capitalize next word |
 | "all caps" | Next word in ALL CAPS |
 
+You can combine formatting and punctuation in one utterance. For example,
+“capitalize berlin period” types “Berlin.”
+
 Editing and formatting action phrases (`delete that`, `undo`, `capitalize`, and similar)
 are currently English-only.
 

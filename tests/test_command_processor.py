@@ -103,6 +103,130 @@ class TestCommandProcessor(unittest.TestCase):
             self.assertEqual(result, expected_output)
             self.assertEqual(actions, expected_actions)
 
+    def test_formatting_preserves_dictation_and_line_breaks(self) -> None:
+        """Keep dictated words and line breaks around formatting commands."""
+        cases = [
+            ("meeting notes capitalize period", "meeting notes."),
+            ("notes uppercase new line next steps", "notes\nNEXT steps"),
+            ("no capitalize spaces between words", "no Spaces between words"),
+            ("no lowercase spaces", "no spaces"),
+            ("meeting notes uppercase", "meeting notes"),
+            ("capitalize uppercase-only labels", "Uppercase-only labels"),
+        ]
+        for spoken, expected in cases:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(self.processor.process_text(spoken), (expected, []))
+
+    def test_formatting_before_a_trailing_action(self) -> None:
+        """Keep punctuation and line breaks before a trailing selection."""
+        self.assertEqual(
+            self.processor.process_text("capitalize berlin comma new line select paragraph"),
+            ("Berlin,\n", ["select_paragraph"]),
+        )
+
+    def test_multiple_format_modifiers_use_the_last_modifier(self) -> None:
+        """Apply only the final modifier to the following word."""
+        for phrase in ("capitalize uppercase", "capitalize all caps", "lowercase uppercase"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.processor.process_text(phrase + " berlin"), ("BERLIN", []))
+
+    def test_case_insensitive_format_command_uses_its_matched_action(self) -> None:
+        """Resolve case-insensitive matches to the intended formatting action."""
+        self.assertEqual(self.processor.process_text("capıtalize berlin"), ("Berlin", []))
+
+    def test_formatted_text_before_editing_commands(self) -> None:
+        """Preserve formatted dictation while collecting trailing editing actions."""
+        cases = [
+            ("capitalize berlin select all copy", "Berlin", ["select_all", "copy"]),
+            ("Capitalize berlin select all ... then copy", "Berlin", ["select_all", "copy"]),
+            ("Capitalize berlin. Select all, then, copy.", "Berlin.", ["select_all", "copy"]),
+            ("Capitalize berlin. Select all ... then, copy.", "Berlin.", ["select_all", "copy"]),
+            ("Uppercase berlin select all … AND, copy", "BERLIN", ["select_all", "copy"]),
+            (
+                "Paste capitalize berlin select all ... then, copy",
+                "Berlin",
+                ["paste", "select_all", "copy"],
+            ),
+            ("New line uppercase. Select all ... then, copy.", "\n", ["select_all", "copy"]),
+            ("Period uppercase. Select all … and, copy.", ".", ["select_all", "copy"]),
+            ("Paste hello select all ... then, copy", "hello", ["paste", "select_all", "copy"]),
+            ("Capitalize berlin select all and, copy", "Berlin", ["select_all", "copy"]),
+            ("new line uppercase copy", "\n", ["copy"]),
+            ("period uppercase copy", ".", ["copy"]),
+            ("Period uppercase. Copy.", ".", ["copy"]),
+            ("New line uppercase. Copy.", "\n", ["copy"]),
+            ("Paste ...and? Copy.", "...and?", ["paste", "copy"]),
+            ("Paste ... and, Copy.", "... and,", ["paste", "copy"]),
+            ("Paste … THEN, Copy.", "… THEN,", ["paste", "copy"]),
+            ("Uppercase. Paste ... and, Copy.", " ... and,", ["paste", "copy"]),
+            (
+                "Paste reminder uppercase new line no spaces! Select all ... then, Copy.",
+                "reminder\nNO spaces!",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste reminder capitalize new line all caps? Select all ... and, Copy.",
+                "reminder\nAll caps?",
+                ["paste", "select_all", "copy"],
+            ),
+            ("Uppercase new line capitalize. Copy.", "\nCAPITALIZE", ["copy"]),
+            (
+                "The button says uppercase new line capitalize! Copy.",
+                "The button says\nCAPITALIZE!",
+                ["copy"],
+            ),
+            ("Uppercase new line capitalize! Copy.", "\nCAPITALIZE", ["copy"]),
+            (
+                "Uppercase new line capitalize! Select all and copy.",
+                "\nCAPITALIZE",
+                ["select_all", "copy"],
+            ),
+            (
+                "The button says uppercase new line capitalize! Select all then copy.",
+                "The button says\nCAPITALIZE!",
+                ["select_all", "copy"],
+            ),
+            ("Uppercase new line no spaces! Select all.", "\nNO spaces!", ["select_all"]),
+            ("Uppercase period. Copy.", ".", ["copy"]),
+            (
+                "Paste uppercase. Select all ... and, Copy.",
+                " ... and,",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste new line uppercase. Select all ... then, copy.",
+                "\n",
+                ["paste", "select_all", "copy"],
+            ),
+            (
+                "Paste period uppercase! Select all … then, copy.",
+                ".",
+                ["paste", "select_all", "copy"],
+            ),
+            ("Lowercase paste … then, copy", " … then,", ["paste", "copy"]),
+            ("Capitalize berlin uppercase. Paste ... and, Copy.", "Berlin", ["paste", "copy"]),
+            ("meeting notes uppercase. Copy.", "meeting notes", ["copy"]),
+            ("meeting notes uppercase. Delete that.", "", ["delete_last"]),
+            ("meeting notes uppercase period delete that", "", ["delete_last"]),
+            ("meeting notes uppercase new line delete that", "", ["delete_last"]),
+            ("Undo ... then, copy", "", ["undo", "copy"]),
+            ("Undo. Undo.", "", ["undo"]),
+            ("Undo. Redo. Undo.", "", ["undo", "redo", "undo"]),
+            ("copy select all copy", "", ["copy", "select_all", "copy"]),
+            ("Meeting notes. Delete that !", "", ["delete_last"]),
+            ("notes uppercase period copy", "notes.", ["copy"]),
+            ("paste ...and then we left", "...and then we left", ["paste"]),
+            ("meeting notes uppercase undo", "", ["undo"]),
+            ("meeting notes uppercase redo", "", ["redo"]),
+            ("Uppercase. Copy.", "", ["copy"]),
+            ("Select all, then capitalize berlin.", "then Berlin.", ["select_all"]),
+            ("capitalize berlin select all and copy", "Berlin", ["select_all", "copy"]),
+            ("Capitalize berlin period. Select paragraph.", "Berlin.", ["select_paragraph"]),
+        ]
+        for spoken, expected, actions in cases:
+            with self.subTest(spoken=spoken):
+                self.assertEqual(self.processor.process_text(spoken), (expected, actions))
+
     def test_combined_commands(self):
         """Test combinations of different command types."""
         test_cases = [
@@ -110,6 +234,10 @@ class TestCommandProcessor(unittest.TestCase):
             ("new line then delete that", "", ["delete_last"]),
             # Format + Text
             ("capitalize name period", "Name.", []),
+            ("capitalize berlin period", "Berlin.", []),
+            ("uppercase api question mark", "API?", []),
+            ("capitalize paris and uppercase uk period", "Paris and UK.", []),
+            ("capitalize london and capitalize paris period", "London and Paris.", []),
             # Action + Format
             ("select all then capitalize text", " then Text", ["select_all"]),
             # Complex combination
