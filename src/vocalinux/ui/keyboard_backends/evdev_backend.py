@@ -2108,7 +2108,15 @@ class EvdevKeyboardBackend(KeyboardBackend):
             (device_id, code) not in self._ptt_ignored
             for code in held.intersection(self._get_target_key_codes())
         ):
+            was_pressed = device_id in self.key_pressed_devices
             self.key_pressed_devices.discard(device_id)
+            if (
+                was_pressed
+                and not self.key_pressed_devices
+                and self._mode == "push_to_talk"
+                and self.key_release_callback is not None
+            ):
+                threading.Thread(target=self.key_release_callback, daemon=True).start()
         if not synced:
             return
         self._ptt_ignored = {
@@ -2118,15 +2126,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
     def _drop_device_state(self, fd: int, device: InputDevice) -> None:
         """Forget shortcut bookkeeping tied to a removed device's fd."""
         self._hub.held_modifiers.pop(id(device), None)
-        was_pressed = id(device) in self.key_pressed_devices
         self._resync_ptt(device)
-        if (
-            was_pressed
-            and not self.key_pressed_devices
-            and self._mode == "push_to_talk"
-            and self.key_release_callback is not None
-        ):
-            threading.Thread(target=self.key_release_callback, daemon=True).start()
         # A disconnect can swallow a release mid-hold. Only this device's keys
         # count: unplugging another keyboard must not end a hands-free session.
         self._release_lost_gesture_keys(device, set())
