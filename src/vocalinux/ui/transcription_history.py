@@ -104,6 +104,9 @@ class TranscriptionHistory:
         # audio capture began, so text decoded from speech captured before
         # this point can be refused however late it arrives.
         self._cleared_at = 0.0
+        # Set when the store exists but could not be read: writing memory
+        # out would replace the whole history with this session's snippets.
+        self._store_unreadable = False
         if self._store_path:
             # A crash between the temp write and the rename leaves deleted or
             # stale transcripts behind; sweep them before anything reads.
@@ -330,6 +333,7 @@ class TranscriptionHistory:
             self._entries.clear()
             # Write even when memory was already empty: records that failed
             # to load are still on disk, and Clear must drop them too.
+            self._store_unreadable = False
             self._write_store()
         if had_entries:
             self._notify()
@@ -369,7 +373,13 @@ class TranscriptionHistory:
         except FileNotFoundError:
             return
         except OSError as e:
-            logger.warning("Could not read transcription history store %s: %s", self._store_path, e)
+            self._store_unreadable = True
+            logger.warning(
+                "Could not read transcription history store %s: %s; leaving it "
+                "untouched until it is cleared",
+                self._store_path,
+                e,
+            )
             return
         skipped = 0
         loaded = 0
@@ -434,9 +444,12 @@ class TranscriptionHistory:
 
         The entries are bounded, so a full rewrite stays small; writing a
         temp file and renaming keeps the store intact if the process dies
-        mid-write. A ``disabled`` or non-persisting history writes nothing.
+        mid-write. A ``disabled`` or non-persisting history writes nothing,
+        and neither does one whose store could not be read.
         """
         if not (self._enabled and self._persist and self._store_path):
+            return
+        if self._store_unreadable:
             return
         try:
             directory = os.path.dirname(self._store_path)
@@ -502,3 +515,5 @@ class TranscriptionHistory:
                 self._store_path,
                 e,
             )
+            return
+        self._store_unreadable = False

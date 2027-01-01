@@ -2,12 +2,14 @@
 Tests for the in-memory transcription history.
 """
 
+import errno
 import json
 import os
 import sys
 import unittest
 from tempfile import TemporaryDirectory
 from typing import List
+from unittest.mock import patch
 
 # test_recognition_manager / test_speech_recognition replace sys.modules
 # ["tempfile"] with a MagicMock at import time and never put it back. Bind
@@ -511,6 +513,53 @@ class TestTranscriptionHistoryPersistence(unittest.TestCase):
         self.assertEqual(history.get_all(), [])
         history.add("a")
         self.assertEqual(history.get_all(), ["a"])
+        self.assertEqual([r["text"] for r in self._read_records()], ["a"])
+
+    def _load_with_read_error(self) -> TranscriptionHistory:
+        """Build a persisting history whose store read fails with EIO."""
+        with patch(
+            "vocalinux.ui.transcription_history.open",
+            side_effect=OSError(errno.EIO, "Input/output error"),
+            create=True,
+        ):
+            return TranscriptionHistory(persist=True, store_path=self.store_path)
+
+    def test_unreadable_store_is_not_overwritten(self) -> None:
+        """A failed read must not let the next write replace the history."""
+        original = '{"id": 1, "text": "old"}\n{"id": 2, "text": "older"}\n'
+        with open(self.store_path, "w", encoding="utf-8") as handle:
+            handle.write(original)
+
+        history = self._load_with_read_error()
+        self.assertIsNotNone(history.add("new"))
+        self.assertTrue(history.extend_latest("tail"))
+        history.set_max_items(5)
+
+        self.assertEqual(history.get_all(), ["new tail"])
+        with open(self.store_path, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), original)
+
+    def test_clear_after_read_error_truncates_store(self) -> None:
+        with open(self.store_path, "w", encoding="utf-8") as handle:
+            handle.write('{"id": 1, "text": "old"}\n')
+
+        history = self._load_with_read_error()
+        history.clear()
+        with open(self.store_path, "r", encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "")
+        history.add("fresh")
+        self.assertEqual([r["text"] for r in self._read_records()], ["fresh"])
+
+    def test_store_removed_after_read_error_is_written_again(self) -> None:
+        with open(self.store_path, "w", encoding="utf-8") as handle:
+            handle.write('{"id": 1, "text": "old"}\n')
+
+        history = self._load_with_read_error()
+        history.set_persist(False)
+        self.assertFalse(os.path.exists(self.store_path))
+        history.set_persist(True)
+        history.add("fresh")
+        self.assertEqual([r["text"] for r in self._read_records()], ["fresh"])
 
 
 if __name__ == "__main__":
