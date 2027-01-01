@@ -2104,7 +2104,10 @@ class EvdevKeyboardBackend(KeyboardBackend):
     def _resync_ptt(self, device: InputDevice, synced: bool = True) -> None:
         device_id = id(device)
         held = self._hub.held_modifiers.get(device_id, set())
-        if not synced or not held.intersection(self._get_target_key_codes()):
+        if not synced or not any(
+            (device_id, code) not in self._ptt_ignored
+            for code in held.intersection(self._get_target_key_codes())
+        ):
             self.key_pressed_devices.discard(device_id)
         if not synced:
             return
@@ -2413,6 +2416,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
             if code in self._combo_all_codes:
                 if value == 1:
+                    # A main key pressed before its modifiers never started a hold.
+                    if code == self._combo_main_code and not self._required_modifiers_held():
+                        return
                     self._combo_sources.setdefault(id(device), set()).add(code)
                     self._combo_pressed.add(code)
                 elif value == 0:
