@@ -21,6 +21,7 @@ to each registered backend for its own consumption decision.
 """
 
 import errno
+import heapq
 import logging
 import os
 import platform
@@ -29,6 +30,7 @@ import select
 import threading
 import time
 import weakref
+from contextlib import closing
 from typing import Any, Mapping, Optional, Sequence, TextIO, cast
 
 # Try to import evdev
@@ -294,6 +296,8 @@ MODIFIER_KEY_CODES: dict[str, set[int]] = {
     "right_alt": {KEY_RIGHTALT},
     "right_shift": {KEY_RIGHTSHIFT},
 }
+
+_MODIFIER_CODES: set[int] = set().union(*MODIFIER_KEY_CODES.values())
 
 # Layout-independent named main-key tokens -> evdev ecodes attribute name
 # (navigation/editing and numeric keypad).
@@ -821,6 +825,7 @@ class EvdevDeviceHub:
     def _init_device_state(self) -> None:
         """(Re)initialize every container describing opened devices."""
         self.devices: list[InputDevice] = []
+        self.held_modifiers: dict[int, set[int]] = {}
         self.device_fds: list[int] = []
         self.device_paths: set[str] = set()
         self.running = False
@@ -1021,13 +1026,18 @@ class EvdevDeviceHub:
             # disconnect; let the monitor keep the device.
             events = []
 
-        for event in events:
+        for index, event in enumerate(events):
             if generation is not None and self._generation != generation:
                 # The generation advanced mid-read: this monitor's teardown
                 # is done or in flight, so drop the rest of the buffer
                 # rather than act on a newer generation's state.
                 return
-            self._dispatch_event(fd, device, event, engines, generation)
+            following = (
+                events[index + 1 :]
+                if fd in self._dropped_devices and event.type == ecodes.EV_SYN
+                else ()
+            )
+            self._dispatch_event(fd, device, event, engines, generation, following)
 
     def _dispatch_event(
         self,
@@ -1036,10 +1046,11 @@ class EvdevDeviceHub:
         event: InputEvent,
         engines: Sequence["EvdevKeyboardBackend"],
         generation: Optional[int] = None,
+        following: Sequence[InputEvent] = (),
     ) -> None:
         """Keep event handling atomic with pass-through changes."""
         with self._dispatch_lock:
-            self._dispatch_event_locked(fd, device, event, engines, generation)
+            self._dispatch_event_locked(fd, device, event, engines, generation, following)
 
     def _dispatch_event_locked(
         self,
@@ -1048,6 +1059,7 @@ class EvdevDeviceHub:
         event: InputEvent,
         engines: Sequence["EvdevKeyboardBackend"],
         generation: Optional[int] = None,
+        following: Sequence[InputEvent] = (),
     ) -> None:
         """Shortcut-check and forward one event (per-event body of dispatch)."""
         if event.type == ecodes.EV_SYN:
@@ -1059,8 +1071,9 @@ class EvdevDeviceHub:
                 if fd in self._dropped_devices:
                     # End of dropped sequence — clear stale state
                     self._dropped_devices.discard(fd)
+                    synced = self._sync_modifiers(device, following)
                     for engine in engines:
-                        engine.key_pressed_devices.discard(id(device))
+                        engine._resync_ptt(device, synced)
                     # Release keys the clone still thinks are held before
                     # the SYN_REPORT reaches it, atomically.
                     self._resync_clone_key_state(fd, device, engines, generation)
@@ -1083,6 +1096,12 @@ class EvdevDeviceHub:
                 self._forward_event(fd, event, generation)
             return
         if event.type == ecodes.EV_KEY:
+            if event.code in _MODIFIER_CODES:
+                held = self.held_modifiers.setdefault(id(device), set())
+                if event.value == 1:
+                    held.add(event.code)
+                elif event.value == 0:
+                    held.discard(event.code)
             # Every key event updates each engine's shortcut state (combo
             # modifiers must be tracked AND forwarded); only the
             # forwarding decision differs.
@@ -1095,6 +1114,37 @@ class EvdevDeviceHub:
                 self._forward_event(fd, event, generation)
         else:
             self._forward_event(fd, event, generation)
+
+    def _replay_startup(
+        self,
+        batches: dict[int, tuple[InputDevice, list[InputEvent]]],
+        engines: Sequence["EvdevKeyboardBackend"],
+        generation: int,
+    ) -> None:
+        # A different keyboard may still have an earlier modifier in its
+        # kernel queue. Merge by kernel time without reordering either stream.
+        streams = [
+            [(event.timestamp(), fd, index) for index, event in enumerate(events)]
+            for fd, (_, events) in batches.items()
+        ]
+        for _, fd, index in heapq.merge(*streams, key=lambda item: item[0]):
+            if self._generation != generation:
+                return
+            if fd not in batches:
+                continue
+            device, events = batches[fd]
+            event = events[index]
+            following = (
+                events[index + 1 :]
+                if fd in self._dropped_devices and event.type == ecodes.EV_SYN
+                else ()
+            )
+            try:
+                self._dispatch_event(fd, device, event, engines, generation, following)
+            except OSError as exc:
+                logger.warning("Startup replay failed on %s (fd=%s): %s", device.path, fd, exc)
+                del batches[fd]
+                self._remove_keyboard_device(fd, device, generation)
 
     def _monitor_devices(
         self,
@@ -1128,17 +1178,21 @@ class EvdevDeviceHub:
                     # Use select to wait for events on any device
                     with self._devices_lock:
                         device_fds = list(self.device_fds)
+                        readable = [fd for fd in device_fds if fd in self._pending_events]
 
                     if not device_fds:
                         time.sleep(1.0)
                         continue
 
-                    readable, _, _ = select.select(device_fds, [], [], 1.0)  # 1 second timeout
-                    # Events drained past the grab at open time count as
-                    # pending input even when nothing sits on the fd.
-                    for pending_fd in self._pending_events:
-                        if pending_fd not in readable:
-                            readable.append(pending_fd)
+                    # evdev reads are nonblocking. Only sample other keyboards
+                    # when replaying startup input, never wait for them.
+                    batches: dict[int, tuple[InputDevice, list[InputEvent]]] = {}
+                    disconnected: dict[int, InputDevice] = {}
+                    replay = bool(readable) and len(device_fds) > 1
+                    if replay:
+                        readable.extend(fd for fd in device_fds if fd not in readable)
+                    elif not readable:
+                        readable, _, _ = select.select(device_fds, [], [], 1.0)
 
                     for fd in readable:
                         if self._generation != generation:
@@ -1164,6 +1218,35 @@ class EvdevDeviceHub:
                             if device is None:
                                 continue
 
+                            if replay:
+                                events = self._pending_events.pop(fd, [])
+                                try:
+                                    # A modifier release can be in the next read.
+                                    # Bound the drain as for the initial grab.
+                                    while len(events) < 512:
+                                        chunk = list(device.read())
+                                        if not chunk:
+                                            break
+                                        events.extend(chunk)
+                                except BlockingIOError:
+                                    pass
+                                except OSError as exc:
+                                    logger.info(
+                                        "Startup read failed on %s (fd=%s): %s",
+                                        device.path,
+                                        fd,
+                                        exc,
+                                    )
+                                    if not events:
+                                        # Clear stale modifiers before replaying other keyboards.
+                                        self._remove_keyboard_device(fd, device, generation)
+                                        continue
+                                    # Forward buffered input before closing the clone.
+                                    disconnected[fd] = device
+                                if events:
+                                    batches[fd] = (device, events)
+                                continue
+
                             # Read events from this device. On grabbed devices,
                             # everything no engine consumes is re-emitted on
                             # the paired uinput clone so apps keep typing.
@@ -1183,6 +1266,14 @@ class EvdevDeviceHub:
                             if device is not None:
                                 self._remove_keyboard_device(fd, device, generation)
                             continue
+
+                    if batches:
+                        self._replay_startup(
+                            batches, self._engine_snapshot(extra_engines), generation
+                        )
+                        for fd, device in disconnected.items():
+                            if fd in batches:
+                                self._remove_keyboard_device(fd, device, generation)
 
                 except (OSError, ValueError) as e:
                     if self.running:
@@ -1235,6 +1326,7 @@ class EvdevDeviceHub:
             devices = list(self.devices)
             forwarders = list(self._forwarders.values())
             self.devices = []
+            self.held_modifiers.clear()
             self.device_fds = []
             self.device_paths = set()
             self._dropped_devices = set()
@@ -1261,6 +1353,40 @@ class EvdevDeviceHub:
                 logger.debug(f"Ignoring clone close failure during cleanup: {e}")
         for engine in self._engine_snapshot(include_known=True):
             engine._drop_all_device_state()
+
+    def _sync_modifiers(
+        self,
+        device: InputDevice,
+        following: Sequence[InputEvent] = (),
+        *,
+        startup: Optional[list[InputEvent]] = None,
+    ) -> bool:
+        """Seed modifier state without flushing the reader's pending key events."""
+        try:
+            # EVIOCGKEY flushes EV_KEY on the queried client. A separate open
+            # has its own queue, unlike a duplicate of the reader descriptor.
+            with closing(InputDevice(device.path)) as snapshot:
+                held = _MODIFIER_CODES.intersection(snapshot.active_keys())
+        except OSError as exc:
+            logger.warning(f"Cannot read modifiers on {device.path}: {exc}")
+            # Lose stale modifiers but keep ignored presses paired with their releases.
+            self.held_modifiers.pop(id(device), None)
+            return False
+        if startup is not None:
+            # The ungrabbed reader may already have queued a Ctrl release
+            # before the snapshot. Replay that queue from its initial state.
+            startup.extend(_drain_queued_events(device))
+            following = startup
+        # The snapshot already reflects the rest of this read. Undo those
+        # transitions so a later Ctrl press cannot turn an earlier Alt into a chord.
+        for event in reversed(following):
+            if event.type == ecodes.EV_KEY and event.code in _MODIFIER_CODES:
+                if event.value == 1:
+                    held.discard(event.code)
+                elif event.value == 0:
+                    held.add(event.code)
+        self.held_modifiers[id(device)] = held
+        return True
 
     def _open_keyboard_device(self, device_path: str, generation: Optional[int] = None) -> bool:
         """Open a keyboard device if it is not already monitored.
@@ -1392,6 +1518,9 @@ class EvdevDeviceHub:
                         )
                 return False
 
+            if forwarder is None:
+                # Grabbed devices start clear and replay post-grab events in order.
+                self._sync_modifiers(device, startup=post_grab_events)
             self.devices.append(device)
             self.device_fds.append(fd)
             self.device_paths.add(device_path)
@@ -1405,9 +1534,8 @@ class EvdevDeviceHub:
                     self._clone_paths.add(clone_path)
                 self._forwarded_held[fd] = set()
             if post_grab_events:
-                # Drained events that arrived after the grab reached only
-                # this fd; dispatch replays them before the next read so
-                # engines (and the clone) see the input in kernel order.
+                # Replay startup events before the next read so engines
+                # and any clone see the input in kernel order.
                 self._pending_events[fd] = post_grab_events
 
         logger.debug(
@@ -1603,6 +1731,7 @@ class EvdevDeviceHub:
         with self._devices_lock:
             try:
                 self.devices.remove(device)
+                self.held_modifiers.pop(id(device), None)
             except ValueError:
                 pass
             try:
@@ -1817,11 +1946,13 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self.last_key_press_time: float = 0.0
         self.double_tap_threshold = 0.3  # seconds
         self.key_pressed_devices: set[int] = set()
+        self._ptt_ignored: set[tuple[int, int]] = set()
 
         # Combo (modifier+key) state. Populated by _resolve_combo_targets().
         self._combo_main_code: Optional[int] = None
         self._combo_modifier_sets: list[set[int]] = []
         self._combo_all_codes: set[int] = set()
+        self._combo_sources: dict[int, set[int]] = {}
         self._combo_pressed: set[int] = set()  # currently-held combo-relevant codes
         self._combo_active = False  # True while a push-to-talk combo hold is live
         # fds whose combo main-key press was consumed but not yet released —
@@ -1872,6 +2003,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         self._combo_main_code = None
         self._combo_modifier_sets = []
         self._combo_all_codes = set()
+        self._combo_sources.clear()
         self._combo_pressed = set()
         self._combo_active = False
         self._combo_swallowed = set()
@@ -1905,9 +2037,9 @@ class EvdevKeyboardBackend(KeyboardBackend):
         return all(bool(codes & self._combo_pressed) for codes in self._combo_modifier_sets)
 
     def _reset_combo_state(self) -> None:
-        """Drop cached combo key state after lost events (SYN_DROPPED / disconnect).
+        """Drop cached combo key state after lost events (SYN_DROPPED).
 
-        When the kernel drops events or a device disconnects, a modifier *release*
+        When the kernel drops events, a modifier *release*
         may be among the lost events. If we kept the stale "modifier held" state,
         the main key pressed alone could falsely toggle/start dictation, and a
         push-to-talk hold could stay stuck on. Clearing the pressed set fails
@@ -1920,6 +2052,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         press. Stale entries are pruned per-device on removal and during
         the SYN_DROPPED resync instead.
         """
+        self._combo_sources.clear()
         self._combo_pressed = set()
         # Ends an active push-to-talk hold (fires the release callback); no-op
         # for toggle mode or when no hold is active.
@@ -1962,9 +2095,38 @@ class EvdevKeyboardBackend(KeyboardBackend):
             held = set()
         self._release_lost_gesture_keys(device, held)
 
+    def _ptt_chord(self) -> bool:
+        if self._mode != "push_to_talk" or self.hold_or_double_tap_active:
+            return False
+        targets = self._get_target_key_codes()
+        return any(held - targets for held in self._hub.held_modifiers.values())
+
+    def _resync_ptt(self, device: InputDevice, synced: bool = True) -> None:
+        device_id = id(device)
+        held = self._hub.held_modifiers.get(device_id, set())
+        if not synced or not any(
+            (device_id, code) not in self._ptt_ignored
+            for code in held.intersection(self._get_target_key_codes())
+        ):
+            was_pressed = device_id in self.key_pressed_devices
+            self.key_pressed_devices.discard(device_id)
+            if (
+                was_pressed
+                and not self.key_pressed_devices
+                and self._mode == "push_to_talk"
+                and self.key_release_callback is not None
+            ):
+                threading.Thread(target=self.key_release_callback, daemon=True).start()
+        if not synced:
+            return
+        self._ptt_ignored = {
+            key for key in self._ptt_ignored if key[0] != device_id or key[1] in held
+        }
+
     def _drop_device_state(self, fd: int, device: InputDevice) -> None:
         """Forget shortcut bookkeeping tied to a removed device's fd."""
-        self.key_pressed_devices.discard(id(device))
+        self._hub.held_modifiers.pop(id(device), None)
+        self._resync_ptt(device)
         # A disconnect can swallow a release mid-hold. Only this device's keys
         # count: unplugging another keyboard must not end a hands-free session.
         self._release_lost_gesture_keys(device, set())
@@ -1972,12 +2134,18 @@ class EvdevKeyboardBackend(KeyboardBackend):
         # The fd can be recycled for a newly plugged device; a stale
         # swallowed press would then eat that device's first release.
         self._combo_swallowed.discard(fd)
-        # A disconnect can swallow the modifier release (e.g. a wireless
-        # split half dropping mid-hold); don't leave the combo logically held.
-        self._reset_combo_state()
+        # A split keyboard can still hold part or all of the shortcut.
+        if self._combo_sources.pop(id(device), None):
+            self._combo_pressed = set().union(*self._combo_sources.values())
+            if (
+                self._combo_main_code not in self._combo_pressed
+                or not self._required_modifiers_held()
+            ):
+                self._combo_released()
 
     def _drop_all_device_state(self) -> None:
         """Forget every fd-scoped shortcut pairing (shared layer teardown)."""
+        self._ptt_ignored.clear()
         self._withheld_modifier = {}
         self._combo_swallowed = set()
         self._reset_gesture(stop_session=True)
@@ -2077,6 +2245,7 @@ class EvdevKeyboardBackend(KeyboardBackend):
         # Refresh combo targets and drop any stale per-engine fd state.
         self._resolve_combo_targets()
         self.key_pressed_devices = set()
+        self._ptt_ignored.clear()
         self._withheld_modifier = {}
 
         self.active = self._hub.register(self)
@@ -2091,6 +2260,8 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
         logger.info("Stopping evdev keyboard listener")
         self.active = False
+        self.key_pressed_devices.clear()
+        self._combo_sources.clear()
         # A listener stopped mid-hold must not leave the microphone open.
         # Keep the detector: its serial worker orders a queued stop/release
         # before the callbacks of a session started after a restart.
@@ -2168,6 +2339,10 @@ class EvdevKeyboardBackend(KeyboardBackend):
                     for dev_fd in list(self._withheld_modifier):
                         self._replay_withheld_modifiers(dev_fd)
                 return False
+            if event.value == 2 and event.code in self._forwarded_held.get(fd, set()):
+                return False
+            if event.value == 1 and self._ptt_chord():
+                return False  # Forward both modifiers even when no third key follows.
             # Pure-modifier gesture: every event of the configured modifier
             # side(s) is consumed. RightAlt doubles as AltGr on many layouts,
             # so a press is withheld rather than dropped outright — a later
@@ -2219,11 +2394,11 @@ class EvdevKeyboardBackend(KeyboardBackend):
     def _handle_key_event(self, event: InputEvent, device: InputDevice) -> None:
         """Handle a key event from evdev."""
         if getattr(self, "_spec", None) is not None and self._spec.is_combo:
-            self._handle_combo_key_event(event)
+            self._handle_combo_key_event(event, device)
             return
         self._handle_modifier_key_event(event, device)
 
-    def _handle_combo_key_event(self, event: InputEvent) -> None:
+    def _handle_combo_key_event(self, event: InputEvent, device: InputDevice) -> None:
         """Handle a key event for a modifier+key combo (e.g. Alt+R).
 
         Combo state is tracked globally across all keyboard devices, which is
@@ -2241,8 +2416,15 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
             if code in self._combo_all_codes:
                 if value == 1:
+                    # A main key pressed before its modifiers never started a hold.
+                    if code == self._combo_main_code and not self._required_modifiers_held():
+                        return
+                    self._combo_sources.setdefault(id(device), set()).add(code)
                     self._combo_pressed.add(code)
                 elif value == 0:
+                    self._combo_sources.get(id(device), set()).discard(code)
+                    if any(code in keys for keys in self._combo_sources.values()):
+                        return
                     self._combo_pressed.discard(code)
 
             if code == self._combo_main_code:
@@ -2290,8 +2472,19 @@ class EvdevKeyboardBackend(KeyboardBackend):
 
             target_codes = self._get_target_key_codes()
 
-            # Check if this is our target modifier key
             if code in target_codes:
+                source = (id(device), code)
+                # Ctrl+Right Alt+L is a desktop shortcut, not a dictation hold.
+                # Pair the ignored press with its release even if Ctrl goes up first.
+                if value == 1:
+                    self._ptt_ignored.discard(source)
+                    if self._ptt_chord():
+                        self._ptt_ignored.add(source)
+                        return
+                if value == 0 and source in self._ptt_ignored:
+                    self._ptt_ignored.discard(source)
+                    return
+
                 device_id = id(device)
                 # Hold-or-double-tap uses its own backend-independent detector.
                 # (device, code) identifies the physical key so auto-repeat and

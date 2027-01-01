@@ -47,7 +47,7 @@ No Voca account is required. Models download once. After that, speech-to-text st
 - **X11 and Wayland**: Text injection via xdotool, IBus, wtype, ydotool, or clipboard fallback
 - **Several engines**: whisper.cpp (default), OpenAI Whisper, Faster Whisper, VOSK, Parakeet, plus optional remote HTTP API or local VocaGateway from Settings (not on-device)
 - **GPU acceleration**: Vulkan for AMD, Intel, and NVIDIA with whisper.cpp
-- **Toggle or push-to-talk**: New installs default to hold Right Alt; existing configs keep their shortcut
+- **Toggle or push-to-talk**: New installs default to hold Right Alt; existing configs keep their shortcut. On the evdev backend, holding another modifier before pressing the push-to-talk modifier (for example, Ctrl then Right Alt) does not start dictation.
 - **System tray + settings**: Searchable sidebar, Speech Model simple setup with Advanced as an island, status icons, audio feedback
 - **Start on login**: XDG autostart (desktop session, not a systemd service)
 - **Packaging**: install script, `.deb` / `.rpm`, AppImage, AUR, PyPI, Snap (`--edge`), Flatpak (release bundles and local build; not on Flathub), Nix flake
