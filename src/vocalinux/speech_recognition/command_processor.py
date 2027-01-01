@@ -397,11 +397,13 @@ class CommandProcessor:
                     return "", actions
 
             # A newline can make the first word of "no spaces!" the target of
-            # an earlier modifier. Strip the mark only for a real dangling command.
+            # an earlier modifier. Strip the mark only when the entire terminal
+            # command is dangling or consumed as a single target word.
             if terminal_mark:
                 end = len(processed_text) - len(terminal_mark.group(2))
                 if any(
-                    match.end() == end and not match.group(4)
+                    match.end() == end
+                    and (not match.group(4) or match.group(4) == terminal_mark.group(1))
                     for match in self._format_word_regex.finditer(processed_text)
                 ):
                     processed_text = processed_text[:end]
