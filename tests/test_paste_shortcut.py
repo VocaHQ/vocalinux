@@ -308,3 +308,45 @@ class TestYdotoolTerminalPasteCommand(unittest.TestCase):
                         ):
                             self.assertTrue(injector._inject_via_clipboard_paste("hello"))
         mock_thread.return_value.start.assert_called_once_with()
+
+
+class TestPasteFocusChangeWarning(unittest.TestCase):
+    """Warn when focus moves to another window while the paste chord runs (#1155)."""
+
+    def _inject_with_focus_change(self, focus_side_effect):
+        from vocalinux.text_injection.focused_window import FocusedWindow
+        from vocalinux.text_injection.text_injector import DesktopEnvironment
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            with patch(
+                "vocalinux.text_injection.focused_window._focused_window_x11",
+                side_effect=[FocusedWindow(**item) for item in focus_side_effect],
+            ):
+                with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                    with patch.object(injector, "_read_clipboard", return_value="old"):
+                        with patch.object(
+                            injector, "_should_use_terminal_paste", return_value=False
+                        ):
+                            with patch.object(
+                                injector, "_should_copy_to_clipboard", return_value=True
+                            ):
+                                with patch(
+                                    "vocalinux.text_injection.text_injector.subprocess.run",
+                                    return_value=MagicMock(returncode=0),
+                                ):
+                                    return injector._inject_via_clipboard_paste("hello")
+
+    def test_warns_when_active_window_changes_during_paste(self):
+        before = {"wm_class": "A", "title": "A-edytor-bezPID"}
+        after = {"wm_class": "C", "title": "C-edytor-bezPID"}
+        with self.assertLogs("vocalinux.text_injection.text_injector", level="WARNING") as logs:
+            self.assertTrue(self._inject_with_focus_change([before, after]))
+        self.assertIn("destination is uncertain", "\n".join(logs.output))
+
+    def test_no_focus_warning_when_active_window_stays_the_same(self):
+        same = {"wm_class": "A", "title": "A-edytor-bezPID"}
+        with self.assertNoLogs("vocalinux.text_injection.text_injector", level="WARNING"):
+            self.assertTrue(self._inject_with_focus_change([same, same]))

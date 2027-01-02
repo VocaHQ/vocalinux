@@ -23,6 +23,7 @@ from ..utils.host_process import host_env
 from ..utils.paths import config_dir
 from .focused_window import (
     focused_xwayland_client_without_ibus,
+    get_focused_window,
     is_focused_window_terminal,
     read_wm_class,
 )
@@ -2876,6 +2877,7 @@ class TextInjector:
             )
             if self._abort_injections.is_set():
                 raise _InjectionAborted
+            focused_before = get_focused_window() if prefer_x11 else None
             subprocess.run(
                 paste_cmd,
                 check=True,
@@ -2885,6 +2887,15 @@ class TextInjector:
                 env=host_env(env),
             )
             logger.info(f"Text injected via clipboard paste: '{text[:20]}...' ({len(text)} chars)")
+            if focused_before is not None:
+                focused_after = get_focused_window()
+                if focused_after is not None and focused_after != focused_before:
+                    logger.warning(
+                        "Active window changed during clipboard paste (%s -> %s); "
+                        "destination is uncertain",
+                        focused_before,
+                        focused_after,
+                    )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning(f"Paste simulation failed: {e}")
             # timeout=3 SIGKILLs the ydotool client. ydotoold keeps any keys it
