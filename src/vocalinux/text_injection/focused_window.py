@@ -140,13 +140,13 @@ class FocusedWindow:
 def focus_changed(before: FocusedWindow, after: FocusedWindow) -> bool:
     """Return True when two probes identify different focused windows.
 
-    An X11 window id is authoritative when present: different windows are
-    different even with matching class, process, and title, while a title
-    change in the same window is not a focus change. Without an id, compare
+    When both probes carry an X11 window id, different ids mean a different
+    window even with matching class, process, and title, while a title change
+    in the same window is not a focus change. When either id is unknown, compare
     app identity fields and the title so a switch between windows of the same
     app still counts.
     """
-    if before.window_id or after.window_id:
+    if before.window_id and after.window_id:
         return before.window_id != after.window_id
     return (before.app_id, before.wm_class, before.process_name, before.title) != (
         after.app_id,
@@ -509,13 +509,20 @@ def _x11_active_window_id() -> str:
     return _run_text(["xdotool", "getactivewindow"], _x11_probe_env())
 
 
+def _has_window_identity(window: FocusedWindow) -> bool:
+    """Return True when compositor JSON supplied fields to identify the window."""
+    return bool(
+        window.app_id or window.wm_class or window.title or window.process_name or window.window_id
+    )
+
+
 def get_focused_window() -> Optional[FocusedWindow]:
     """Return focused-window identity, or None when it cannot be determined."""
     try:
         if os.environ.get("WAYLAND_DISPLAY"):
             wayland = _focused_window_wayland()
             if wayland is not None:
-                if not wayland.window_id:
+                if not _has_window_identity(wayland):
                     window_id = _x11_active_window_id()
                     if window_id:
                         wayland = replace(wayland, window_id=window_id)

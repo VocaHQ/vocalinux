@@ -447,7 +447,9 @@ class TestPasteFocusChangeWarning(unittest.TestCase):
             ):
                 with patch.object(injector, "_paste_shortcut_preference", return_value="auto"):
                     with patch.object(injector, "_copy_to_clipboard", return_value=True):
-                        with patch.object(injector, "_read_clipboard", return_value="old"):
+                        with patch.object(
+                            injector, "_read_clipboard", side_effect=["old", "hello"]
+                        ):
                             with patch.object(
                                 injector, "_should_copy_to_clipboard", return_value=False
                             ):
@@ -467,6 +469,79 @@ class TestPasteFocusChangeWarning(unittest.TestCase):
         self.assertEqual(mock_restore.call_args.args[0], "old")
         self.assertIsNone(injector._clipboard_restore_target)
 
+    def test_abort_leaves_newer_clipboard_copy_alone(self):
+        from vocalinux.text_injection.focused_window import FocusedWindow
+        from vocalinux.text_injection.text_injector import DesktopEnvironment, _InjectionAborted
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        injector._abort_injections = threading.Event()
+
+        def focus_probe():
+            injector._abort_injections.set()
+            return FocusedWindow(wm_class="A", window_id="100")
+
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            with patch(
+                "vocalinux.text_injection.focused_window._focused_window_x11",
+                side_effect=focus_probe,
+            ):
+                with patch.object(injector, "_should_use_terminal_paste", return_value=False):
+                    with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                        with patch.object(
+                            injector, "_read_clipboard", side_effect=["old", "new copy"]
+                        ):
+                            with patch.object(
+                                injector, "_should_copy_to_clipboard", return_value=False
+                            ):
+                                with patch.object(
+                                    injector, "_restore_clipboard_content", return_value=True
+                                ) as mock_restore:
+                                    with patch(
+                                        "vocalinux.text_injection.text_injector.subprocess.run"
+                                    ) as mock_run:
+                                        with self.assertRaises(_InjectionAborted):
+                                            injector._inject_via_clipboard_paste("hello")
+        mock_run.assert_not_called()
+        mock_restore.assert_not_called()
+        self.assertIsNone(injector._clipboard_restore_target)
+
+    def test_abort_before_paste_does_not_release_ydotool_keys(self):
+        from vocalinux.text_injection.text_injector import DesktopEnvironment, _InjectionAborted
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.WAYLAND
+        injector._session_environment = DesktopEnvironment.WAYLAND
+        injector._abort_injections = threading.Event()
+        injector._abort_injections.set()
+
+        with patch.object(injector, "_should_use_terminal_paste", return_value=False):
+            with patch.object(
+                injector,
+                "_clipboard_paste_command",
+                return_value=["ydotool", "key", "ctrl+v"],
+            ):
+                with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                    with patch.object(injector, "_read_clipboard", side_effect=["old", "hello"]):
+                        with patch.object(
+                            injector, "_should_copy_to_clipboard", return_value=False
+                        ):
+                            with patch.object(
+                                injector, "_restore_clipboard_content", return_value=True
+                            ):
+                                with patch.object(
+                                    injector, "_ydotool_release_paste_keys"
+                                ) as mock_release:
+                                    with patch(
+                                        "vocalinux.text_injection.text_injector.subprocess.run"
+                                    ) as mock_run:
+                                        with self.assertRaises(_InjectionAborted):
+                                            injector._inject_via_clipboard_paste("hello")
+        mock_run.assert_not_called()
+        mock_release.assert_not_called()
+        self.assertIsNone(injector._clipboard_restore_target)
+
     def test_focus_probe_error_restores_clipboard_before_raising(self):
         from vocalinux.text_injection.text_injector import DesktopEnvironment
 
@@ -475,7 +550,7 @@ class TestPasteFocusChangeWarning(unittest.TestCase):
         injector._session_environment = DesktopEnvironment.X11
         with patch.object(injector, "_should_use_terminal_paste", return_value=False):
             with patch.object(injector, "_copy_to_clipboard", return_value=True):
-                with patch.object(injector, "_read_clipboard", return_value="old"):
+                with patch.object(injector, "_read_clipboard", side_effect=["old", "hello"]):
                     with patch.object(injector, "_should_copy_to_clipboard", return_value=False):
                         with patch(
                             "vocalinux.text_injection.text_injector.get_focused_window",

@@ -2868,16 +2868,20 @@ class TextInjector:
         #   KEY_V=47 only on QWERTY). Passing 1.x codes to 0.1.x does not
         #   paste; it types garbage (e.g. "2442").
         paste_cmd: list = []
+        paste_started = False
         restore_started = False
 
-        def _cleanup_failed_paste(release_keys: bool) -> None:
-            if release_keys and paste_cmd:
+        def _cleanup_failed_paste(*, release_keys: bool, check_clipboard: bool = False) -> None:
+            if release_keys and paste_started and paste_cmd:
                 self._ydotool_release_paste_keys(paste_cmd)
             with self._state_lock:
                 stale = generation != self._clipboard_restore_generation
                 if not stale:
                     self._clipboard_restore_target = None
             if not stale and saved_clipboard is not None and not keep_dictated_on_clipboard:
+                if check_clipboard and self._read_clipboard(prefer_x11=prefer_x11) != text:
+                    logger.debug("Clipboard changed before abort restore; skipping restore")
+                    return
                 try:
                     self._restore_clipboard_content(saved_clipboard, tools=tools)
                 except Exception as restore_error:
@@ -2898,6 +2902,7 @@ class TextInjector:
             focused_before = get_focused_window() if prefer_x11 else None
             if self._abort_injections.is_set():
                 raise _InjectionAborted
+            paste_started = True
             subprocess.run(
                 paste_cmd,
                 check=True,
@@ -2954,9 +2959,10 @@ class TextInjector:
             return False
         except BaseException:
             # Shutdown or a failed focus probe before the delayed restore
-            # starts must put the original clipboard back before leaving.
+            # starts must put the original clipboard back before leaving,
+            # unless a newer copy replaced the dictated text.
             if not restore_started:
-                _cleanup_failed_paste(release_keys=True)
+                _cleanup_failed_paste(release_keys=paste_started, check_clipboard=True)
             raise
 
         return True
