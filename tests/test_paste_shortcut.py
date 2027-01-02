@@ -423,6 +423,73 @@ class TestPasteFocusChangeWarning(unittest.TestCase):
                                         injector._inject_via_clipboard_paste("hello")
         mock_run.assert_not_called()
 
+    def test_abort_during_second_focus_query_restores_clipboard(self):
+        from vocalinux.text_injection.focused_window import FocusedWindow
+        from vocalinux.text_injection.text_injector import DesktopEnvironment, _InjectionAborted
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        injector._abort_injections = threading.Event()
+        calls = 0
+
+        def focus_probe():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                injector._abort_injections.set()
+            return FocusedWindow(wm_class="A", window_id="100")
+
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            with patch(
+                "vocalinux.text_injection.focused_window._focused_window_x11",
+                side_effect=focus_probe,
+            ):
+                with patch.object(injector, "_paste_shortcut_preference", return_value="auto"):
+                    with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                        with patch.object(injector, "_read_clipboard", return_value="old"):
+                            with patch.object(
+                                injector, "_should_copy_to_clipboard", return_value=False
+                            ):
+                                with patch.object(
+                                    injector,
+                                    "_restore_clipboard_content",
+                                    return_value=True,
+                                ) as mock_restore:
+                                    with patch(
+                                        "vocalinux.text_injection.text_injector.subprocess.run"
+                                    ) as mock_run:
+                                        with self.assertRaises(_InjectionAborted):
+                                            injector._inject_via_clipboard_paste("hello")
+        mock_run.assert_not_called()
+        self.assertEqual(calls, 2)
+        mock_restore.assert_called_once()
+        self.assertEqual(mock_restore.call_args.args[0], "old")
+        self.assertIsNone(injector._clipboard_restore_target)
+
+    def test_focus_probe_error_restores_clipboard_before_raising(self):
+        from vocalinux.text_injection.text_injector import DesktopEnvironment
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        with patch.object(injector, "_should_use_terminal_paste", return_value=False):
+            with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                with patch.object(injector, "_read_clipboard", return_value="old"):
+                    with patch.object(injector, "_should_copy_to_clipboard", return_value=False):
+                        with patch(
+                            "vocalinux.text_injection.text_injector.get_focused_window",
+                            side_effect=RuntimeError("shutting down"),
+                        ):
+                            with patch.object(
+                                injector, "_restore_clipboard_content", return_value=True
+                            ) as mock_restore:
+                                with self.assertRaisesRegex(RuntimeError, "shutting down"):
+                                    injector._inject_via_clipboard_paste("hello")
+        mock_restore.assert_called_once()
+        self.assertEqual(mock_restore.call_args.args[0], "old")
+        self.assertIsNone(injector._clipboard_restore_target)
+
     def test_restore_timer_starts_before_second_focus_query(self):
         from vocalinux.text_injection.focused_window import FocusedWindow
         from vocalinux.text_injection.text_injector import DesktopEnvironment

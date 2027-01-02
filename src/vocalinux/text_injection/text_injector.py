@@ -2868,6 +2868,23 @@ class TextInjector:
         #   KEY_V=47 only on QWERTY). Passing 1.x codes to 0.1.x does not
         #   paste; it types garbage (e.g. "2442").
         paste_cmd: list = []
+        restore_started = False
+
+        def _cleanup_failed_paste(release_keys: bool) -> None:
+            if release_keys and paste_cmd:
+                self._ydotool_release_paste_keys(paste_cmd)
+            with self._state_lock:
+                stale = generation != self._clipboard_restore_generation
+                if not stale:
+                    self._clipboard_restore_target = None
+            if not stale and saved_clipboard is not None and not keep_dictated_on_clipboard:
+                try:
+                    self._restore_clipboard_content(saved_clipboard, tools=tools)
+                except Exception as restore_error:
+                    logger.warning(
+                        "Could not restore clipboard after failed paste: %s", restore_error
+                    )
+
         try:
             use_terminal_paste = self._should_use_terminal_paste()
             paste_cmd = self._clipboard_paste_command(terminal=use_terminal_paste)
@@ -2914,6 +2931,7 @@ class TextInjector:
                         logger.debug("Could not restore previous clipboard content")
 
                 threading.Thread(target=_restore, daemon=True).start()
+                restore_started = True
             else:
                 with self._state_lock:
                     if generation == self._clipboard_restore_generation:
@@ -2932,15 +2950,14 @@ class TextInjector:
             logger.warning(f"Paste simulation failed: {e}")
             # timeout=3 SIGKILLs the ydotool client. ydotoold keeps any keys it
             # already applied, so a virtual Ctrl can stay held until logout (#658).
-            if paste_cmd:
-                self._ydotool_release_paste_keys(paste_cmd)
-            with self._state_lock:
-                stale = generation != self._clipboard_restore_generation
-                if not stale:
-                    self._clipboard_restore_target = None
-            if not stale and saved_clipboard is not None and not keep_dictated_on_clipboard:
-                self._restore_clipboard_content(saved_clipboard, tools=tools)
+            _cleanup_failed_paste(release_keys=True)
             return False
+        except BaseException:
+            # Shutdown or a failed focus probe before the delayed restore
+            # starts must put the original clipboard back before leaving.
+            if not restore_started:
+                _cleanup_failed_paste(release_keys=True)
+            raise
 
         return True
 
