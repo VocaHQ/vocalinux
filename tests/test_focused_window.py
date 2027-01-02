@@ -9,6 +9,7 @@ from vocalinux.text_injection.focused_window import (
     FocusedWindow,
     _process_toolkits,
     environ_uses_ibus_im,
+    focus_changed,
     focused_xwayland_client_without_ibus,
     get_focused_window,
     is_focused_window_terminal,
@@ -57,6 +58,40 @@ class TestLooksLikeTerminal(unittest.TestCase):
         mock_value = MagicMock()
         window = FocusedWindow(app_id=mock_value, wm_class=mock_value, process_name=mock_value)
         self.assertFalse(looks_like_terminal(window))
+
+
+class TestFocusChanged(unittest.TestCase):
+    """Compare focused windows without false positives from title changes."""
+
+    def test_same_x11_window_title_change_is_not_focus_change(self):
+        before = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="notes")
+        after = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="notes*")
+        self.assertFalse(focus_changed(before, after))
+
+    def test_different_x11_windows_with_same_identity_are_a_focus_change(self):
+        before = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="same")
+        after = FocusedWindow(window_id="456", wm_class="A", process_name="editor", title="same")
+        self.assertTrue(focus_changed(before, after))
+
+    def test_title_only_change_without_window_id_is_not_focus_change(self):
+        before = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="one")
+        after = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="two")
+        self.assertFalse(focus_changed(before, after))
+
+    def test_identity_change_without_window_id_is_a_focus_change(self):
+        before = FocusedWindow(app_id="editor", wm_class="A", process_name="editor")
+        after = FocusedWindow(app_id="browser", wm_class="B", process_name="browser")
+        self.assertTrue(focus_changed(before, after))
+
+    def test_log_identifier_excludes_title(self):
+        window = FocusedWindow(
+            window_id="123", wm_class="A", process_name="editor", title="Secret Document"
+        )
+        identifier = window.log_identifier()
+        self.assertIn("class=A", identifier)
+        self.assertIn("process=editor", identifier)
+        self.assertIn("window_id=123", identifier)
+        self.assertNotIn("Secret Document", identifier)
 
 
 class TestGetFocusedWindow(unittest.TestCase):
@@ -148,6 +183,7 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertIsNotNone(window)
         assert window is not None
         self.assertEqual(window.wm_class, "konsole")
+        self.assertEqual(window.window_id, "12345")
         self.assertTrue(looks_like_terminal(window))
 
     def test_x11_reads_wm_class_with_xprop_never_xdotool(self):

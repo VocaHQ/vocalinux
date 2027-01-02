@@ -22,6 +22,7 @@ from typing import List, Optional, Tuple, Union, cast
 from ..utils.host_process import host_env
 from ..utils.paths import config_dir
 from .focused_window import (
+    focus_changed,
     focused_xwayland_client_without_ibus,
     get_focused_window,
     is_focused_window_terminal,
@@ -2878,6 +2879,8 @@ class TextInjector:
             if self._abort_injections.is_set():
                 raise _InjectionAborted
             focused_before = get_focused_window() if prefer_x11 else None
+            if self._abort_injections.is_set():
+                raise _InjectionAborted
             subprocess.run(
                 paste_cmd,
                 check=True,
@@ -2886,15 +2889,44 @@ class TextInjector:
                 timeout=3,
                 env=host_env(env),
             )
+            # Delayed restore so Ctrl+V can land first. Start it before the
+            # extra focus query: that probe can take a second, and dictated
+            # text should not stay on the clipboard while it runs.
+            if saved_clipboard is not None and not keep_dictated_on_clipboard:
+
+                def _restore() -> None:
+                    time.sleep(0.3)
+                    with self._state_lock:
+                        if generation != self._clipboard_restore_generation:
+                            return
+                        target = self._clipboard_restore_target
+                        self._clipboard_restore_target = None
+                    if target is None:
+                        return
+                    # User copied something else during the delay — leave it alone.
+                    if self._read_clipboard(prefer_x11=prefer_x11) != text:
+                        logger.debug("Clipboard changed during restore delay; skipping restore")
+                        return
+                    success = self._restore_clipboard_content(target, tools=tools)
+                    if success:
+                        logger.debug("Clipboard restored to previous content")
+                    else:
+                        logger.debug("Could not restore previous clipboard content")
+
+                threading.Thread(target=_restore, daemon=True).start()
+            else:
+                with self._state_lock:
+                    if generation == self._clipboard_restore_generation:
+                        self._clipboard_restore_target = None
             logger.info(f"Text injected via clipboard paste: '{text[:20]}...' ({len(text)} chars)")
             if focused_before is not None:
                 focused_after = get_focused_window()
-                if focused_after is not None and focused_after != focused_before:
+                if focused_after is not None and focus_changed(focused_before, focused_after):
                     logger.warning(
                         "Active window changed during clipboard paste (%s -> %s); "
                         "destination is uncertain",
-                        focused_before,
-                        focused_after,
+                        focused_before.log_identifier(),
+                        focused_after.log_identifier(),
                     )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning(f"Paste simulation failed: {e}")
@@ -2909,35 +2941,6 @@ class TextInjector:
             if not stale and saved_clipboard is not None and not keep_dictated_on_clipboard:
                 self._restore_clipboard_content(saved_clipboard, tools=tools)
             return False
-
-        # Delayed restore so Ctrl+V can land first. Skip when the user wants
-        # dictated text left on the clipboard (copy_to_clipboard setting).
-        if saved_clipboard is not None and not keep_dictated_on_clipboard:
-
-            def _restore() -> None:
-                time.sleep(0.3)
-                with self._state_lock:
-                    if generation != self._clipboard_restore_generation:
-                        return
-                    target = self._clipboard_restore_target
-                    self._clipboard_restore_target = None
-                if target is None:
-                    return
-                # User copied something else during the delay — leave it alone.
-                if self._read_clipboard(prefer_x11=prefer_x11) != text:
-                    logger.debug("Clipboard changed during restore delay; skipping restore")
-                    return
-                success = self._restore_clipboard_content(target, tools=tools)
-                if success:
-                    logger.debug("Clipboard restored to previous content")
-                else:
-                    logger.debug("Could not restore previous clipboard content")
-
-            threading.Thread(target=_restore, daemon=True).start()
-        else:
-            with self._state_lock:
-                if generation == self._clipboard_restore_generation:
-                    self._clipboard_restore_target = None
 
         return True
 

@@ -350,3 +350,133 @@ class TestPasteFocusChangeWarning(unittest.TestCase):
         same = {"wm_class": "A", "title": "A-edytor-bezPID"}
         with self.assertNoLogs("vocalinux.text_injection.text_injector", level="WARNING"):
             self.assertTrue(self._inject_with_focus_change([same, same]))
+
+    def test_no_warning_when_same_x11_window_title_changes(self):
+        before = {
+            "wm_class": "A",
+            "process_name": "editor",
+            "window_id": "100",
+            "title": "notes - unmodified",
+        }
+        after = {
+            "wm_class": "A",
+            "process_name": "editor",
+            "window_id": "100",
+            "title": "notes* - modified",
+        }
+        with self.assertNoLogs("vocalinux.text_injection.text_injector", level="WARNING"):
+            self.assertTrue(self._inject_with_focus_change([before, after]))
+
+    def test_warns_for_different_x11_windows_with_matching_metadata(self):
+        before = {
+            "wm_class": "A",
+            "process_name": "editor",
+            "window_id": "100",
+            "title": "Secret Document",
+        }
+        after = {
+            "wm_class": "A",
+            "process_name": "editor",
+            "window_id": "200",
+            "title": "Secret Document",
+        }
+        with self.assertLogs("vocalinux.text_injection.text_injector", level="WARNING") as logs:
+            self.assertTrue(self._inject_with_focus_change([before, after]))
+        output = "\n".join(logs.output)
+        self.assertIn("destination is uncertain", output)
+        self.assertIn("class=A", output)
+        self.assertIn("process=editor", output)
+        self.assertIn("window_id=100", output)
+        self.assertIn("window_id=200", output)
+        self.assertNotIn("Secret Document", output)
+
+    def test_aborts_if_shutdown_happens_during_focus_check(self):
+        from vocalinux.text_injection.focused_window import FocusedWindow
+        from vocalinux.text_injection.text_injector import DesktopEnvironment, _InjectionAborted
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        injector._abort_injections = threading.Event()
+
+        def focus_probe():
+            injector._abort_injections.set()
+            return FocusedWindow(wm_class="A", window_id="100")
+
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            with patch(
+                "vocalinux.text_injection.focused_window._focused_window_x11",
+                side_effect=focus_probe,
+            ):
+                with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                    with patch.object(injector, "_read_clipboard", return_value="old"):
+                        with patch.object(
+                            injector, "_should_use_terminal_paste", return_value=False
+                        ):
+                            with patch.object(
+                                injector, "_should_copy_to_clipboard", return_value=True
+                            ):
+                                with patch(
+                                    "vocalinux.text_injection.text_injector.subprocess.run"
+                                ) as mock_run:
+                                    with self.assertRaises(_InjectionAborted):
+                                        injector._inject_via_clipboard_paste("hello")
+        mock_run.assert_not_called()
+
+    def test_restore_timer_starts_before_second_focus_query(self):
+        from vocalinux.text_injection.focused_window import FocusedWindow
+        from vocalinux.text_injection.text_injector import DesktopEnvironment
+
+        injector = _make_injector()
+        injector.environment = DesktopEnvironment.X11
+        injector._session_environment = DesktopEnvironment.X11
+        injector._abort_injections = threading.Event()
+        events: list[str] = []
+        probes = iter(
+            [
+                FocusedWindow(wm_class="A", window_id="100"),
+                FocusedWindow(wm_class="A", window_id="100"),
+            ]
+        )
+
+        def focus_probe():
+            events.append("focus")
+            return next(probes)
+
+        def fake_run(*_args, **_kwargs):
+            events.append("paste")
+            return MagicMock(returncode=0)
+
+        class RecordingThread:
+            def __init__(self, *, target=None, daemon=None):
+                self.target = target
+                self.daemon = daemon
+
+            def start(self):
+                events.append("restore_timer")
+
+        with patch.dict(os.environ, {"WAYLAND_DISPLAY": ""}):
+            with patch(
+                "vocalinux.text_injection.focused_window._focused_window_x11",
+                side_effect=focus_probe,
+            ):
+                with patch.object(injector, "_copy_to_clipboard", return_value=True):
+                    with patch.object(injector, "_read_clipboard", return_value="old"):
+                        with patch.object(
+                            injector, "_should_use_terminal_paste", return_value=False
+                        ):
+                            with patch.object(
+                                injector, "_should_copy_to_clipboard", return_value=False
+                            ):
+                                with patch(
+                                    "vocalinux.text_injection.text_injector.subprocess.run",
+                                    side_effect=fake_run,
+                                ):
+                                    with patch(
+                                        "vocalinux.text_injection.text_injector.threading.Thread",
+                                        RecordingThread,
+                                    ):
+                                        self.assertTrue(
+                                            injector._inject_via_clipboard_paste("hello")
+                                        )
+        self.assertEqual(events, ["focus", "paste", "restore_timer", "focus"])

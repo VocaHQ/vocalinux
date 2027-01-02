@@ -112,6 +112,7 @@ class FocusedWindow:
     wm_class: str = ""
     title: str = ""
     process_name: str = ""
+    window_id: str = ""
 
     def identity_blob(self) -> str:
         """Return a lowercase blob of app identity fields, excluding the title."""
@@ -121,6 +122,36 @@ class FocusedWindow:
             if isinstance(part, str) and part
         ]
         return " ".join(parts).lower()
+
+    def log_identifier(self) -> str:
+        """Return a title-free identifier for logs."""
+        parts = []
+        if self.app_id:
+            parts.append(f"app_id={self.app_id}")
+        if self.wm_class:
+            parts.append(f"class={self.wm_class}")
+        if self.process_name:
+            parts.append(f"process={self.process_name}")
+        if self.window_id:
+            parts.append(f"window_id={self.window_id}")
+        return " ".join(parts) or "unknown"
+
+
+def focus_changed(before: FocusedWindow, after: FocusedWindow) -> bool:
+    """Return True when two probes identify different focused windows.
+
+    An X11 window id is authoritative when present: different windows are
+    different even with matching class, process, and title, while a title
+    change in the same window is not a focus change. Without an id, compare
+    only app identity fields and ignore the title for the same reason.
+    """
+    if before.window_id or after.window_id:
+        return before.window_id != after.window_id
+    return (before.app_id, before.wm_class, before.process_name) != (
+        after.app_id,
+        after.wm_class,
+        after.process_name,
+    )
 
 
 def _normalize_token(value: str) -> str:
@@ -250,6 +281,7 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
         wm_class=wm_class,
         title=title,
         process_name=_process_name_for_pid(pid),
+        window_id=window_id,
     )
 
 
