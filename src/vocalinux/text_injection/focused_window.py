@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from ..utils.host_process import host_env
@@ -112,6 +112,7 @@ class FocusedWindow:
     wm_class: str = ""
     title: str = ""
     process_name: str = ""
+    window_id: str = ""
 
     def identity_blob(self) -> str:
         """Return a lowercase blob of app identity fields, excluding the title."""
@@ -121,6 +122,38 @@ class FocusedWindow:
             if isinstance(part, str) and part
         ]
         return " ".join(parts).lower()
+
+    def log_identifier(self) -> str:
+        """Return a title-free identifier for logs."""
+        parts = []
+        if self.app_id:
+            parts.append(f"app_id={self.app_id}")
+        if self.wm_class:
+            parts.append(f"class={self.wm_class}")
+        if self.process_name:
+            parts.append(f"process={self.process_name}")
+        if self.window_id:
+            parts.append(f"window_id={self.window_id}")
+        return " ".join(parts) or "unknown"
+
+
+def focus_changed(before: FocusedWindow, after: FocusedWindow) -> bool:
+    """Return True when two probes identify different focused windows.
+
+    When both probes carry an X11 window id, different ids mean a different
+    window even with matching class, process, and title, while a title change
+    in the same window is not a focus change. When either id is unknown, compare
+    app identity fields and the title so a switch between windows of the same
+    app still counts.
+    """
+    if before.window_id and after.window_id:
+        return before.window_id != after.window_id
+    return (before.app_id, before.wm_class, before.process_name, before.title) != (
+        after.app_id,
+        after.wm_class,
+        after.process_name,
+        after.title,
+    )
 
 
 def _normalize_token(value: str) -> str:
@@ -250,6 +283,7 @@ def _focused_window_x11() -> Optional[FocusedWindow]:
         wm_class=wm_class,
         title=title,
         process_name=_process_name_for_pid(pid),
+        window_id=window_id,
     )
 
 
@@ -386,6 +420,21 @@ def _pid_from_payload(payload: dict[str, Any]) -> str:
     return ""
 
 
+def _window_id_from_payload(payload: dict[str, Any]) -> str:
+    """Return an X11 window id from fields compositor JSON may expose."""
+    for key in ("window_id", "window"):
+        value = payload.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int) and value > 0:
+            return str(value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped and stripped not in ("0", "null"):
+                return stripped
+    return ""
+
+
 def _focused_from_json_object(payload: dict[str, Any]) -> FocusedWindow:
     """Build a FocusedWindow from a compositor JSON object."""
     wm_class = _first_string(payload, "class", "app_id")
@@ -398,6 +447,7 @@ def _focused_from_json_object(payload: dict[str, Any]) -> FocusedWindow:
         wm_class=wm_class,
         title=_first_string(payload, "title", "name"),
         process_name=_process_name_for_pid(pid),
+        window_id=_window_id_from_payload(payload),
     )
 
 
@@ -452,12 +502,30 @@ def _focused_window_wayland() -> Optional[FocusedWindow]:
     return None
 
 
+def _x11_active_window_id() -> str:
+    """Read the active X11 window id when xdotool can provide it."""
+    if not shutil.which("xdotool"):
+        return ""
+    return _run_text(["xdotool", "getactivewindow"], _x11_probe_env())
+
+
+def _has_window_identity(window: FocusedWindow) -> bool:
+    """Return True when compositor JSON supplied fields to identify the window."""
+    return bool(
+        window.app_id or window.wm_class or window.title or window.process_name or window.window_id
+    )
+
+
 def get_focused_window() -> Optional[FocusedWindow]:
     """Return focused-window identity, or None when it cannot be determined."""
     try:
         if os.environ.get("WAYLAND_DISPLAY"):
             wayland = _focused_window_wayland()
             if wayland is not None:
+                if not _has_window_identity(wayland):
+                    window_id = _x11_active_window_id()
+                    if window_id:
+                        wayland = replace(wayland, window_id=window_id)
                 return wayland
         return _focused_window_x11()
     except Exception as exc:

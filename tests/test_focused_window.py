@@ -9,6 +9,7 @@ from vocalinux.text_injection.focused_window import (
     FocusedWindow,
     _process_toolkits,
     environ_uses_ibus_im,
+    focus_changed,
     focused_xwayland_client_without_ibus,
     get_focused_window,
     is_focused_window_terminal,
@@ -59,6 +60,55 @@ class TestLooksLikeTerminal(unittest.TestCase):
         self.assertFalse(looks_like_terminal(window))
 
 
+class TestFocusChanged(unittest.TestCase):
+    """Compare focused windows without false positives from title changes."""
+
+    def test_same_x11_window_title_change_is_not_focus_change(self):
+        before = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="notes")
+        after = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="notes*")
+        self.assertFalse(focus_changed(before, after))
+
+    def test_different_x11_windows_with_same_identity_are_a_focus_change(self):
+        before = FocusedWindow(window_id="123", wm_class="A", process_name="editor", title="same")
+        after = FocusedWindow(window_id="456", wm_class="A", process_name="editor", title="same")
+        self.assertTrue(focus_changed(before, after))
+
+    def test_unknown_window_id_falls_back_to_identity_comparison(self):
+        before = FocusedWindow(
+            window_id="123", app_id="editor", wm_class="A", process_name="editor", title="notes"
+        )
+        same = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="notes")
+        changed = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="other")
+        self.assertFalse(focus_changed(before, same))
+        self.assertFalse(focus_changed(same, before))
+        self.assertTrue(focus_changed(before, changed))
+
+    def test_title_change_without_window_id_is_a_focus_change(self):
+        before = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="one")
+        after = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="two")
+        self.assertTrue(focus_changed(before, after))
+
+    def test_same_title_without_window_id_is_not_focus_change(self):
+        before = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="one")
+        after = FocusedWindow(app_id="editor", wm_class="A", process_name="editor", title="one")
+        self.assertFalse(focus_changed(before, after))
+
+    def test_identity_change_without_window_id_is_a_focus_change(self):
+        before = FocusedWindow(app_id="editor", wm_class="A", process_name="editor")
+        after = FocusedWindow(app_id="browser", wm_class="B", process_name="browser")
+        self.assertTrue(focus_changed(before, after))
+
+    def test_log_identifier_excludes_title(self):
+        window = FocusedWindow(
+            window_id="123", wm_class="A", process_name="editor", title="Secret Document"
+        )
+        identifier = window.log_identifier()
+        self.assertIn("class=A", identifier)
+        self.assertIn("process=editor", identifier)
+        self.assertIn("window_id=123", identifier)
+        self.assertNotIn("Secret Document", identifier)
+
+
 class TestGetFocusedWindow(unittest.TestCase):
     """Probe helpers should fail closed and parse compositor JSON."""
 
@@ -103,6 +153,7 @@ class TestGetFocusedWindow(unittest.TestCase):
                         {
                             "app_id": "foot",
                             "name": "zsh",
+                            "window": 123456,
                             "focused": True,
                             "floating_nodes": [],
                             "nodes": [],
@@ -122,7 +173,62 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertIsNotNone(window)
         assert window is not None
         self.assertEqual(window.app_id, "foot")
+        self.assertEqual(window.window_id, "123456")
         self.assertTrue(looks_like_terminal(window))
+
+    def test_wayland_compositor_identity_does_not_call_xdotool(self):
+        payload = {"class": "kitty", "title": "zsh", "pid": 4242}
+        commands: list[tuple[str, ...]] = []
+
+        def _run(cmd, **_kwargs):
+            commands.append(tuple(cmd))
+            if tuple(cmd) == ("hyprctl", "activewindow", "-j"):
+                return MagicMock(returncode=0, stdout=json.dumps(payload))
+            return MagicMock(returncode=0, stdout="12345")
+
+        with patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
+                mock_which.side_effect = lambda cmd: (
+                    "/usr/bin/" + cmd if cmd in {"hyprctl", "xdotool"} else None
+                )
+                with patch(
+                    "vocalinux.text_injection.focused_window.subprocess.run", side_effect=_run
+                ):
+                    with patch(
+                        "vocalinux.text_injection.focused_window.open",
+                        mock_open(read_data="kitty\n"),
+                    ):
+                        window = get_focused_window()
+        self.assertIsNotNone(window)
+        assert window is not None
+        self.assertEqual(window.window_id, "")
+        self.assertNotIn("xdotool", [cmd[0] for cmd in commands])
+
+    def test_wayland_empty_compositor_identity_uses_xdotool_id(self):
+        payload = {"class": "", "title": "", "pid": 0}
+        outputs = {
+            ("hyprctl", "activewindow", "-j"): json.dumps(payload),
+            ("xdotool", "getactivewindow"): "12345",
+        }
+        commands: list[tuple[str, ...]] = []
+
+        def _run(cmd, **_kwargs):
+            commands.append(tuple(cmd))
+            return MagicMock(returncode=0, stdout=outputs.get(tuple(cmd), ""))
+
+        with patch.dict("os.environ", {"WAYLAND_DISPLAY": "wayland-0"}, clear=False):
+            with patch("vocalinux.text_injection.focused_window.shutil.which") as mock_which:
+                mock_which.side_effect = lambda cmd: (
+                    "/usr/bin/" + cmd if cmd in {"hyprctl", "xdotool"} else None
+                )
+                with patch(
+                    "vocalinux.text_injection.focused_window.subprocess.run", side_effect=_run
+                ):
+                    window = get_focused_window()
+        self.assertIsNotNone(window)
+        assert window is not None
+        self.assertEqual(window.window_id, "12345")
+        self.assertIn(("xdotool", "getactivewindow"), commands)
 
     def test_x11_uses_xdotool_class(self):
         with patch.dict("os.environ", {"WAYLAND_DISPLAY": ""}, clear=False):
@@ -148,6 +254,7 @@ class TestGetFocusedWindow(unittest.TestCase):
         self.assertIsNotNone(window)
         assert window is not None
         self.assertEqual(window.wm_class, "konsole")
+        self.assertEqual(window.window_id, "12345")
         self.assertTrue(looks_like_terminal(window))
 
     def test_x11_reads_wm_class_with_xprop_never_xdotool(self):
